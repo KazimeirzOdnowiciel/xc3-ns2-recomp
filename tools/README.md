@@ -64,6 +64,7 @@ See [setup/README.md](setup/README.md).
 | file | what |
 |---|---|
 | `capture-prof.ps1`, `prof_report.py` | capture and report GPU pass timings (`[prof] gpu_passes = 1`) |
+| `merge_pipeline_keys.py` | merges `pipeline_keys.bin` files from play runs into one, in first-use order (`--stats` shows what each file adds). Feeds `config/pipeline_keys.seed`; setup also appends the seed's missing keys to a player's own file |
 
 ## mods/
 

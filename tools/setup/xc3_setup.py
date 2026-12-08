@@ -2201,6 +2201,8 @@ def step_shaders_package(r, repo, install, py, jobs):
         r.log("  shader prefill inputs changed; running the headless prefill pass again (the cache is kept)")
         if not r.dry:
             prefilled.unlink(missing_ok=True)
+    if scanned and not need_refresh and not r.dry:
+        translate_played_blocks(r, repo, install, py, harness, spirv, jobs=jobs)
     if scanned and not need_refresh and prefilled.is_file() and not prefill_stale:
         if not r.dry and sig is not None and not link_stamp_matches(prefill_stamp, sig):
             prefill_stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -2423,6 +2425,38 @@ def complete_shader_count(manifest):
     return seen if seen > 0 else COMPLETE_SHADER_CACHE
 
 
+def translate_played_blocks(r, repo, install, py, harness, spirv, jobs=0):
+    """Translate the shader blocks the game asked for while it was played and the cache lacked.
+
+    The launcher starts every session with NXRT_NVN_DUMP_MISSING=<install>/work/missing, so a block that exists in no game
+    file (the game builds it at run time) is written there the first time a scene needs it. The headless prefill only
+    sees what the first seconds of the game ask for; this is the rest. It runs on every Set up, translates what is there
+    into the cache, and empties the folder: a block that did not translate is asked for again by the next session, so
+    nothing is lost by clearing it. The blocks stay in the install folder and are never shipped.
+    Returns the number of blocks that were waiting.
+    """
+    folder = install / "work" / "missing"
+    blocks = sorted(folder.glob("code_*.bin")) if folder.is_dir() else []
+    if not blocks:
+        return 0
+    tool = first_file(repo / "tools" / "shader" / "cache" / "build_cache.py", repo / "tools" / "shader-cache" / "build_cache.py")
+    if not tool.is_file() or not harness.is_file() or not (folder / "manifest.tsv").is_file():
+        r.log("  %d shader block(s) recorded while playing; the translator is not here, they stay for the next Set up" % len(blocks))
+        return len(blocks)
+    r.log("  %d shader block(s) recorded while playing; translating them into the cache" % len(blocks))
+    before = len(list(spirv.glob("*.spv")))
+    n = jobs if jobs > 0 else max(2, (os.cpu_count() or 4) - 1)
+    rc = r.run([str(py), str(tool), "--blocks", str(folder), "--cache", str(spirv), "--harness", str(harness), "--jobs", str(n)],
+               cwd=repo, on_line=shader_progress(r))
+    added = len(list(spirv.glob("*.spv"))) - before
+    if rc != 0 and added <= 0:
+        r.log("  the recorded blocks did not translate (exit %d); the game asks for them again if a scene needs them" % rc)
+    else:
+        r.log("  %d recorded block(s) added to the shader cache" % max(added, 0))
+    shutil.rmtree(folder, ignore_errors=True)
+    return len(blocks)
+
+
 def prefill_gate(cached, manifest):
     """(skip, complete_at) for the headless prefill.
 
@@ -2625,8 +2659,9 @@ def step_done_package(r, repo, install):
         made = write_ini(install, repo)
         if made:
             r.log("  wrote nxrt.ini")
-        if seed_pipeline_keys(install, repo):
-            r.log("  seeded pipeline_keys.bin (pipelines the prewarm builds at start-up)")
+        seeded = seed_pipeline_keys(install, repo)
+        if seeded:
+            r.log("  seeded pipeline_keys.bin: %d pipelines added (the prewarm builds them at start-up)" % seeded)
         unshadowed = unshadow_ini(install)
         if unshadowed:
             r.log("  nxrt.ini: dropped " + ", ".join(unshadowed) + " (the F1 page owns those; see #57 / #73)")
@@ -2667,16 +2702,73 @@ def seed_pipeline_keys(install, repo):
     The runtime learns one by playing: every pipeline created at a draw is recorded and built ahead on the next run.
     Without a list, each effect met for the first time (the first fight above all) is compiled while the game waits,
     a stall of 0.3 s to 1 s. The seed holds the pipelines of the opening and the first fights, so a new player starts
-    with them already built. It is only a head start: an existing pipeline_keys.bin is the player's and stays.
+    with them already built. It is only a head start: an existing pipeline_keys.bin is the player's and stays, and
+    only the seed's pipelines it does not hold yet are added after its own (a player who set up with an older seed
+    gets the ones a newer seed learned, without losing or reordering what the game recorded for them).
+    Returns the number of pipelines added (0 when nothing changed).
     """
     dst = install / "pipeline_keys.bin"
-    if dst.is_file():
-        return False
     for cand in (repo / "engine" / "pipeline_keys.seed", repo / "config" / "pipeline_keys.seed"):
-        if cand.is_file():
+        if not cand.is_file():
+            continue
+        if not dst.is_file():
             shutil.copyfile(cand, dst)
-            return True
-    return False
+            return len(read_pipeline_keys(cand)[1])
+        return merge_pipeline_keys_into(dst, cand)
+    return 0
+
+
+PIPELINE_KEYS_MAGIC = b"NXPKEYS2"
+PIPELINE_KEYS_HEADER = 16
+PIPELINE_KEYS_FIXED = 32   # three u64 shader hashes + the u64 usampler mask; the plain key bytes follow
+
+
+def read_pipeline_keys(path):
+    """(size of the plain key bytes, [record bytes]) of an NXPKEYS2 file, or (None, []) when it is not one.
+
+    The layout is the runtime's (nvn_prewarm.cpp): magic, u32 size, u32 pad, then records of 32 + size bytes. A torn last
+    record (the game was killed while appending) is dropped, as the runtime does.
+    """
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None, []
+    if len(data) < PIPELINE_KEYS_HEADER or data[:8] != PIPELINE_KEYS_MAGIC:
+        return None, []
+    size = int.from_bytes(data[8:12], "little")
+    rec = PIPELINE_KEYS_FIXED + size
+    n = (len(data) - PIPELINE_KEYS_HEADER) // rec
+    h = PIPELINE_KEYS_HEADER
+    return size, [data[h + i * rec:h + (i + 1) * rec] for i in range(n)]
+
+
+def merge_pipeline_keys_into(dst, seed):
+    """Append to the player's key file the seed's records it lacks. Returns how many were added.
+
+    A file that is not a key file of the same layout is left alone (the runtime starts a new one by itself).
+    """
+    size_d, have = read_pipeline_keys(dst)
+    size_s, extra = read_pipeline_keys(seed)
+    if size_d is None or size_s is None or size_d != size_s:
+        return 0
+    known = set(have)
+    add = []
+    for r in extra:
+        if r not in known:
+            known.add(r)
+            add.append(r)
+    if not add:
+        return 0
+    # Rewrite from the parsed records: a torn tail would otherwise sit between the player's keys and the new ones.
+    tmp = Path(str(dst) + ".new")
+    with open(tmp, "wb") as f:
+        f.write(PIPELINE_KEYS_MAGIC + size_d.to_bytes(4, "little") + (0).to_bytes(4, "little"))
+        for r in have:
+            f.write(r)
+        for r in add:
+            f.write(r)
+    os.replace(tmp, dst)
+    return len(add)
 
 
 def unshadow_ini(install):

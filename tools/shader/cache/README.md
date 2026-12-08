@@ -37,7 +37,7 @@ In a source checkout the harness is built from `third_party/fefw-recomp/tools/sh
 ## What is left over
 
 A handful of blocks exist in no file: the game builds them at run time. The setup's headless prefill collects them
-(`NXRT_NVN_DUMP_MISSING`) and `build_cache.py` translates them; the same happens for any new ones when the game exits.
+(`NXRT_NVN_DUMP_MISSING`) and `build_cache.py` translates them. The launcher sets the same variable for every session (`<install>/work/missing`), so a block a scene asks for later is recorded while you play, and the next Set up translates it into the cache and empties the folder.
 The translator rejects a few misaligned slices; that is harmless.
 
 ## The embedded group format

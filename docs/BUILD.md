@@ -105,8 +105,8 @@ python tools\shader\patch_ds_samplers.py --cache xc3\build\xc3\shader_cache\spir
 This covers about 89% of the shaders the game uses. The others exist in no file; setup collects them from a short run and the game fills in any left while you play.
 They are collected by a headless run (`NXRT_NVN_DUMP_MISSING`, or `tools\run\prefill.ps1`, or
 `tools\run\play.ps1 -Dump`) and translated with `tools\run\fill-cache.ps1`. Blocks the translator rejects are
-skipped. New areas can still ask for unseen shaders; they are collected when the game exits, so the next launch has
-them.
+skipped. New areas can still ask for unseen shaders; the launcher records them while you play (`<install>/work/missing`) and the next
+Set up translates them into the cache, so the launch after that has them.
 
 Do not delete the cache to "rebuild" it: translation is slow and the cache is keyed by hash. Re-run the steps above;
 they translate only what is missing.
