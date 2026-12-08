@@ -1,0 +1,6 @@
+# XC1 DE hook sites for main (program 0400FF500E34A001, build id BB7B2F62...). Intentionally EMPTY.
+#
+# XC3's main-relative sites were found in a different binary and are archived in xc3/reference-xc3-only/sites-main-xc3.txt.
+# Do not copy them here: those addresses point at unrelated code in XC1 DE's main. Re-find each one in XC1 DE
+# (tools\analysis\symat.py names an address) and add it as "entryhook <address>" or "midhook <address>".
+#  - ASCII only: the lifter reads this file with the locale encoding, and a non-ASCII byte breaks the lift.
