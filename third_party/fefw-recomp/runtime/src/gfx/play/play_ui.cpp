@@ -91,9 +91,9 @@ constexpr const char* kAnisoEn[] = {"Game default", "2x", "4x", "8x", "16x"};
 constexpr int kAnisoValues[] = {0, 2, 4, 8, 16};
 constexpr int kAnisoCount = static_cast<int>(sizeof kAnisoValues / sizeof kAnisoValues[0]);
 
-constexpr const char* kAstcValues[] = {"fast", "high", "uncompressed"};
-constexpr const char* kAstcZh[] = {"快速 (BC7)", "高质量 (后台重编码)", "无压缩 (RGBA8)"};
-constexpr const char* kAstcEn[] = {"Fast (BC7)", "High (background)", "Uncompressed (RGBA8)"};
+constexpr const char* kAstcValues[] = {"fast", "high", "uncompressed", "gpu"};
+constexpr const char* kAstcZh[] = {"快速 (BC7)", "高质量 (后台重编码)", "无压缩 (CPU RGBA8)", "GPU 计算解码 (RGBA8)"};
+constexpr const char* kAstcEn[] = {"Fast (BC7)", "High (background)", "Uncompressed (CPU RGBA8)", "GPU compute (RGBA8)"};
 constexpr int kAstcCount = static_cast<int>(sizeof kAstcValues / sizeof kAstcValues[0]);
 
 constexpr const char* kCornerZh[] = {"左上角", "右上角", "左下角", "右下角"};

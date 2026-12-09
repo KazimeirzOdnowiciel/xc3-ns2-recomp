@@ -49,6 +49,7 @@ struct PreparedTexture {
     uint32_t block_w = 1, block_h = 1;   // texels per block of the output format
     uint32_t block_bytes = 0;            // bytes per block (texel bytes for uncompressed formats)
     bool transcoded = false;             // ASTC was transcoded to BC7 or decoded to RGBA8 (the data is not the source encoding)
+    bool astc_gpu = false;               // [gfx] astc_quality = gpu: data holds tight untiled ASTC blocks to decode on the GPU into RGBA8
     bool from_cache = false;             // the data came from the BC7 disk cache
     bool provisional = false;            // a quick stand-in (TexCaps::provisional): replaced when the background job has the real data
     std::vector<PreparedLevel> level;
@@ -91,8 +92,9 @@ int tex_edit_quality();                 // [nvn] tex_edit_quality, bc7e preset 0
 //   high         (default with the ISPC build) the same on the first use of a texture, and a background thread re-encodes it with the slow preset (kHighPreset; 3 with the C++ build; or
 //                [nvn] bc7_quality when that is higher) into the cache; the next start finds the high entry. Entries of the fast preset
 //                (including the BC5 / RGBA8 entries of the setup tool) stay valid and are used until the high entry exists.
-//   uncompressed ASTC -> RGBA8 for every texture (4 to 16 times the size of ASTC in video memory); the disk cache is not used.
-enum class AstcQuality { Fast, High, Uncompressed };
+//   uncompressed ASTC -> RGBA8 on the CPU for every texture (4 to 16 times the size of ASTC in video memory); the disk cache is not used.
+//   gpu          ASTC -> RGBA8 via a Vulkan compute shader (astc_decode.comp) at upload time: only untiles on the CPU, no disk cache, same RGBA8 VRAM as uncompressed.
+enum class AstcQuality { Fast, High, Uncompressed, Gpu };
 AstcQuality astc_quality();
 AstcQuality astc_quality_default();   // when the key is unset or not one of the three: high, or fast with the C++ build of bc7e
 const char* astc_quality_name(AstcQuality q);

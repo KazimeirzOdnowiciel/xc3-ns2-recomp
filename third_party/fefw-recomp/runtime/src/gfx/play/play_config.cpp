@@ -503,8 +503,8 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
             if (k == "shader_prewarm") return set_bool(&s->display.shader_prewarm);
             if (k == "astc_quality") {
                 const std::string q = lower(v);
-                if (q != "fast" && q != "high" && q != "uncompressed") {
-                    *msg = "astc_quality must be fast, high or uncompressed, got " + v;
+                if (q != "fast" && q != "high" && q != "uncompressed" && q != "gpu") {
+                    *msg = "astc_quality must be fast, high, uncompressed or gpu, got " + v;
                     return false;
                 }
                 s->display.astc_quality = q;

@@ -354,9 +354,10 @@ AstcQuality astc_quality() {
     if (v == "fast") return AstcQuality::Fast;
     if (v == "high") return AstcQuality::High;
     if (v == "uncompressed" || v == "rgba8") return AstcQuality::Uncompressed;
+    if (v == "gpu" || v == "compute") return AstcQuality::Gpu;
     static std::atomic<bool> warned{false};
     if (!warned.exchange(true))
-        NXLOG_W(kTag, "[gfx] astc_quality '%s' is not fast, high or uncompressed: using %s", v.c_str(), astc_quality_name(astc_quality_default()));
+        NXLOG_W(kTag, "[gfx] astc_quality '%s' is not fast, high, uncompressed or gpu: using %s", v.c_str(), astc_quality_name(astc_quality_default()));
     return astc_quality_default();
 }
 
@@ -365,6 +366,7 @@ const char* astc_quality_name(AstcQuality q) {
         case AstcQuality::Fast: return "fast";
         case AstcQuality::High: return "high";
         case AstcQuality::Uncompressed: return "uncompressed";
+        case AstcQuality::Gpu: return "gpu";
     }
     return "high";
 }
@@ -508,7 +510,8 @@ void note_uncompressed_image(const Texture& t) {
     const uint64_t cnt = n.fetch_add(1) + 1;
     const uint64_t r = rgba_bytes.fetch_add(rgba) + rgba, b7 = bc7_bytes.fetch_add(bc7) + bc7, as = astc_bytes.fetch_add(geo.empty() ? 0 : t.storage_size) + t.storage_size;
     if (cnt == 1)
-        NXLOG_I(kTag, "[gfx] astc_quality = uncompressed: ASTC textures are decoded to RGBA8 (4 times the size of BC7, 4 to 16 times the size of ASTC, in video memory)");
+        NXLOG_I(kTag, "[gfx] astc_quality = %s: ASTC textures are decoded to RGBA8 (4 times the size of BC7, 4 to 16 times the size of ASTC, in video memory)",
+                astc_quality_name(astc_quality()));
     const uint64_t step = r >> 28;   // every 256 MB
     uint64_t prev = logged_step.load();
     if (step > prev && logged_step.compare_exchange_strong(prev, step))
@@ -539,7 +542,7 @@ VkFormat cache_entry_format(const Texture& t) {
     if (!L.valid || !L.fmt || !L.fmt->astc || t.b.samples > 1 || t.storage_size < L.storage_size) return VK_FORMAT_UNDEFINED;
     const VkFormat rgba = L.fmt->srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     const AstcQuality am = astc_quality();
-    if (am == AstcQuality::Uncompressed) return rgba;   // every ASTC texture is RGBA8; the cache is not used
+    if (am == AstcQuality::Uncompressed || am == AstcQuality::Gpu) return rgba;   // every ASTC texture is RGBA8; the cache is not used
     if (cache_dir().empty()) return VK_FORMAT_UNDEFINED;
     const std::vector<LevelGeom> geo = level_geometry(t.b, L);
     if (geo.size() != L.levels) return VK_FORMAT_UNDEFINED;
@@ -591,15 +594,17 @@ bool prepare_texture(const Texture& t, const TexCaps& caps, PreparedTexture& out
     // valid entry the image can take is used. upgrade_*: no entry at the high preset exists, so the texture goes to the background upgrade.
     const AstcQuality aq = astc_quality();
     const bool uncompressed = fmt.astc && !caps.astc && aq == AstcQuality::Uncompressed;
+    const bool gpu_astc = fmt.astc && !caps.astc && aq == AstcQuality::Gpu &&
+                          (caps.image_format == VK_FORMAT_UNDEFINED || caps.image_format == rgba8_format);
     const VkFormat bc7_format = fmt.srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
     bool upgrade_possible = false;
     uint64_t upgrade_key = 0;
     int upgrade_quality = 0;
     if (fmt.astc) {
         if (caps.astc) mode = Mode::Passthrough;
-        else if (caps.bc7_transcode && !uncompressed) mode = Mode::Bc7;
+        else if (caps.bc7_transcode && !uncompressed && !gpu_astc) mode = Mode::Bc7;
         else mode = Mode::Rgba8;
-        if (!caps.astc && !uncompressed && !cache_dir().empty()) {
+        if (!caps.astc && !uncompressed && !gpu_astc && !cache_dir().empty()) {
             // A cache entry may hold the texture as BC7 (the default), as RGBA8 (a texture BC7 cannot reproduce well) or as BC5 (a two-channel
             // normal map: blue 0 and alpha 1 on sampling). The image the data goes into is made in the entry's format (caps.image_format).
             const VkFormat bc5_format = VK_FORMAT_BC5_UNORM_BLOCK;
@@ -744,8 +749,8 @@ bool prepare_texture(const Texture& t, const TexCaps& caps, PreparedTexture& out
         }
         if (mode == Mode::Bc5) return fail("the BC5 cache entry could not be read");
     }
-    // (uncompressed mode: the decode to RGBA8 is short and needs no cache, so a background job does it too)
-    if (caps.cache_only && mode != Mode::Passthrough && !edit_make && !uncompressed) {   // background job: a transcode is a long CPU job on data that may not be final; the render thread does it if it is needed
+    // (uncompressed / gpu mode: no disk cache is used, so background preparation runs directly)
+    if (caps.cache_only && mode != Mode::Passthrough && !edit_make && !uncompressed && !gpu_astc) {   // background job: a transcode is a long CPU job on data that may not be final; the render thread does it if it is needed
         out.error = "no cache entry";
         return false;
     }
@@ -768,6 +773,21 @@ bool prepare_texture(const Texture& t, const TexCaps& caps, PreparedTexture& out
         if (fmt.vk == VK_FORMAT_BC7_SRGB_BLOCK && L.levels == 1 && L.layers == 1 && geo[0].d == 1 && geo[0].w <= 128 &&
             geo[0].h <= 128 && texture_override_active() && texture_override_apply(t, geo[0].w, geo[0].h, lin))
             NXLOG_I(kTag, "texture %u: content replaced by the host (%ux%u BC7)", t.id, geo[0].w, geo[0].h);
+        out.data = std::move(lin);
+        return true;
+    }
+
+    if (gpu_astc && !edit_make) {
+        static std::atomic<bool> gpu_logged{false};
+        if (!gpu_logged.exchange(true))
+            NXLOG_I(kTag, "ASTC decode: GPU compute shader ([gfx] astc_quality = gpu)");
+        out.format = rgba8_format;
+        out.block_w = fmt.block_w;
+        out.block_h = fmt.block_h;
+        out.block_bytes = fmt.bytes;
+        out.transcoded = true;
+        out.astc_gpu = true;
+        build_level_table(Mode::Passthrough, geo, L.layers, out);
         out.data = std::move(lin);
         return true;
     }

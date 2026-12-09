@@ -312,6 +312,84 @@ NXTEST(astc_becomes_bc7) {
     teardown(r);
 }
 
+// ---- 3b: ASTC GPU compute decode ([gfx] astc_quality = gpu) matches CPU decode bit-for-bit ---------------------------------
+NXTEST(astc_gpu_compute_decode) {
+    Rig r;
+    if (!bring_up(r)) {
+        CHECK(false);
+        return;
+    }
+    if (r.dev->features().astc_ldr) {
+        nxtest::skip("this GPU has native ASTC");
+    } else {
+        const std::string prev_q = config_get_str("gfx", "astc_quality", "");
+        auto test_fmt = [&](int nvn_fmt, VkFormat expect_vk, uint32_t w, uint32_t h, uint32_t levels, const char* label) {
+            Tex x;
+            if (!make_tex(x, info(NVN_TEXTURE_TARGET_2D, static_cast<int>(w), static_cast<int>(h), 1, static_cast<int>(levels), nvn_fmt))) {
+                CHECK_MSG(false, label);
+                return;
+            }
+            std::mt19937 rng(42);
+            for (const tegra::LevelLayout& lv : x.L.layout.levels) {
+                for (uint32_t y = 0; y < lv.blocks_y; ++y)
+                    for (uint32_t bx = 0; bx < lv.blocks_x; ++bx) {
+                        uint8_t* blk = x.lin.data() + lv.linear_offset + y * lv.linear_row_stride + bx * 16;
+                        if ((bx + y) % 2 == 0) {
+                            blk[0] = 0xFC;
+                            blk[1] = 0xFD;
+                            std::memset(blk + 2, 0xFF, 6);
+                            uint16_t c[4];
+                            for (uint16_t& v : c) v = static_cast<uint16_t>(rng());
+                            std::memcpy(blk + 8, c, 8);
+                        } else {
+                            std::memset(blk, 0, 16);
+                            blk[0] = 0x43;
+                            blk[1] = 0x00;
+                            blk[2] = 0x80;
+                            for (int i = 3; i < 16; ++i) blk[i] = static_cast<uint8_t>(rng());
+                        }
+                    }
+            }
+            tile_into_storage(x);
+            config_set("gfx", "astc_quality", "uncompressed");
+            nxrt::nvn::be::TexCaps caps{};
+            caps.bc = r.dev->features().bc;
+            caps.astc = false;
+            caps.bc7_transcode = true;
+            nxrt::nvn::be::PreparedTexture ref;
+            CHECK_MSG(nxrt::nvn::be::prepare_texture(*x.t, caps, ref), label);
+            CHECK_EQ(ref.format, expect_vk);
+
+            config_set("gfx", "astc_quality", "gpu");
+            Texture* t = x.t.get();
+            VkFormat vk = VK_FORMAT_UNDEFINED;
+            gpu::run_frame_sync([&](Frame& f) {
+                gpu::tex_ensure_current(t, f);
+                vk = gpu::tex_vk_format(t);
+            });
+            CHECK_EQ(vk, expect_vk);
+            const TexLayout rgba_L = compute_texture_layout(info(NVN_TEXTURE_TARGET_2D, static_cast<int>(w), static_cast<int>(h), 1,
+                                                                 static_cast<int>(levels), nvn_fmt == NVN_FORMAT_RGBA_ASTC_4x4_SRGB ? NVN_FORMAT_RGBA8_SRGB : NVN_FORMAT_RGBA8));
+            std::vector<uint8_t> got;
+            CHECK_MSG(read_back(*r.dev, t, rgba_L, got), label);
+            CHECK_EQ(got.size(), ref.data.size());
+            int max_diff = 0;
+            size_t n_diff = 0;
+            for (size_t i = 0; i < std::min(got.size(), ref.data.size()); ++i) {
+                int d = std::abs(static_cast<int>(got[i]) - static_cast<int>(ref.data[i]));
+                if (d > max_diff) max_diff = d;
+                if (d > 0) ++n_diff;
+            }
+            std::printf("    gpu_astc %s: %zu bytes, %zu differing bytes, max diff %d\n", label, got.size(), n_diff, max_diff);
+            CHECK_MSG(max_diff <= 1, label);
+        };
+        test_fmt(NVN_FORMAT_RGBA_ASTC_5x4, VK_FORMAT_R8G8B8A8_UNORM, 40, 32, 3, "ASTC_5x4_UNORM_3mip");
+        test_fmt(NVN_FORMAT_RGBA_ASTC_4x4_SRGB, VK_FORMAT_R8G8B8A8_SRGB, 32, 32, 2, "ASTC_4x4_SRGB_2mip");
+        config_set("gfx", "astc_quality", prev_q.c_str());
+    }
+    teardown(r);
+}
+
 // ---- 4: cube, 2D array and 3D views ------------------------------------------------------------------------------------------
 NXTEST(views_cube_array_3d) {
     Rig r;

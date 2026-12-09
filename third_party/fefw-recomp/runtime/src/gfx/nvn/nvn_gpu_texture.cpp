@@ -647,7 +647,10 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
 
     g->format = chosen;
     g->transcoded = to_bc7;
-    if (to_bc7 && (chosen == VK_FORMAT_R8G8B8A8_UNORM || chosen == VK_FORMAT_R8G8B8A8_SRGB) && astc_quality() == AstcQuality::Uncompressed) note_uncompressed_image(*t);
+    if (to_bc7 && (chosen == VK_FORMAT_R8G8B8A8_UNORM || chosen == VK_FORMAT_R8G8B8A8_SRGB)) {
+        const AstcQuality aq = astc_quality();
+        if (aq == AstcQuality::Uncompressed || aq == AstcQuality::Gpu) note_uncompressed_image(*t);
+    }
     g->mutable_fmt = srgb_partner(chosen) != VK_FORMAT_UNDEFINED || bit_alias_class(chosen);
     g->aspect = aspect_bits(g->fmt);
     g->depth = (g->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
@@ -1904,6 +1907,289 @@ bool gpu_untile_impl(Texture* t, TexGpu& g, Frame& f, const char** why) {
     e.serial = f.serial;
     return true;
 }
+
+// ---- GPU compute ASTC decode ([gfx] astc_quality = gpu) ------------------------------------------------------------------------
+// Decodes tight untiled ASTC LDR 2D blocks (16 bytes/block) into an RGBA8 image on the GPU using astc_decode.comp
+// (nvn_astc_shader.inc), avoiding CPU ASTC decode and BC7 transcode/disk cache. Uses chunked device-local scratch buffers
+// (at most 32 MiB of RGBA8 texels per chunk) freed via Frame::defer when the submission completes.
+#include "nvn_astc_shader.inc"
+constexpr uint8_t kAstcWunqData[] = {
+    0,64,
+    0,32,64,
+    0,21,43,64,
+    0,16,32,48,64,
+    0,64,12,52,25,39,
+    0,9,18,27,37,46,55,64,
+    0,64,7,57,14,50,21,43,28,36,
+    0,64,17,47,5,59,23,41,11,53,28,36,
+    0,4,8,12,17,21,25,29,35,39,43,47,52,56,60,64,
+    0,64,16,48,3,61,19,45,6,58,23,41,9,55,26,38,13,51,29,35,
+    0,64,8,56,16,48,24,40,2,62,11,53,19,45,27,37,5,59,13,51,22,42,30,34,
+    0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,
+};
+constexpr uint16_t kAstcWunqOff[12] = {0,2,5,9,14,20,28,38,50,66,86,110};
+constexpr uint8_t kAstcCunqData[] = {
+    0,255,51,204,102,153,
+    0,36,73,109,146,182,219,255,
+    0,255,28,227,56,199,84,171,113,142,
+    0,255,69,186,23,232,92,163,46,209,116,139,
+    0,17,34,51,68,85,102,119,136,153,170,187,204,221,238,255,
+    0,255,67,188,13,242,80,175,27,228,94,161,40,215,107,148,54,201,121,134,
+    0,255,33,222,66,189,99,156,11,244,44,211,77,178,110,145,22,233,55,200,88,167,121,134,
+    0,8,16,24,33,41,49,57,66,74,82,90,99,107,115,123,132,140,148,156,165,173,181,189,198,206,214,222,
+    231,239,247,255,
+    0,255,32,223,65,190,97,158,6,249,39,216,71,184,104,151,13,242,45,210,78,177,110,145,19,236,52,203,
+    84,171,117,138,26,229,58,197,91,164,123,132,
+    0,255,16,239,32,223,48,207,65,190,81,174,97,158,113,142,5,250,21,234,38,217,54,201,70,185,86,169,
+    103,152,119,136,11,244,27,228,43,212,59,196,76,179,92,163,108,147,124,131,
+    0,4,8,12,16,20,24,28,32,36,40,44,48,52,56,60,65,69,73,77,81,85,89,93,97,101,105,109,113,117,121,125,
+    130,134,138,142,146,150,154,158,162,166,170,174,178,182,186,190,195,199,203,207,211,215,219,223,227,
+    231,235,239,243,247,251,255,
+    0,255,16,239,32,223,48,207,64,191,80,175,96,159,112,143,3,252,19,236,35,220,51,204,67,188,83,172,
+    100,155,116,139,6,249,22,233,38,217,54,201,71,184,87,168,103,152,119,136,9,246,25,230,42,213,58,197,
+    74,181,90,165,106,149,122,133,13,242,29,226,45,210,61,194,77,178,93,162,109,146,125,130,
+    0,255,8,247,16,239,24,231,32,223,40,215,48,207,56,199,64,191,72,183,80,175,88,167,96,159,104,151,
+    112,143,120,135,2,253,10,245,18,237,26,229,35,220,43,212,51,204,59,196,67,188,75,180,83,172,91,164,
+    99,156,107,148,115,140,123,132,5,250,13,242,21,234,29,226,37,218,45,210,53,202,61,194,70,185,78,177,
+    86,169,94,161,102,153,110,145,118,137,126,129,
+    0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,
+    70,72,74,76,78,80,82,84,86,88,90,92,94,96,98,100,102,104,106,108,110,112,114,116,118,120,122,124,126,
+    129,131,133,135,137,139,141,143,145,147,149,151,153,155,157,159,161,163,165,167,169,171,173,175,177,
+    179,181,183,185,187,189,191,193,195,197,199,201,203,205,207,209,211,213,215,217,219,221,223,225,227,
+    229,231,233,235,237,239,241,243,245,247,249,251,253,255,
+    0,255,8,247,16,239,24,231,32,223,40,215,48,207,56,199,64,191,72,183,80,175,88,167,96,159,104,151,
+    112,143,120,135,1,254,9,246,17,238,25,230,33,222,41,214,49,206,57,198,65,190,73,182,81,174,89,166,
+    97,158,105,150,113,142,121,134,3,252,11,244,19,236,27,228,35,220,43,212,51,204,59,196,67,188,75,180,
+    83,172,91,164,99,156,107,148,115,140,123,132,4,251,12,243,20,235,28,227,36,219,44,211,52,203,60,195,
+    68,187,76,179,84,171,92,163,100,155,108,147,116,139,124,131,6,249,14,241,22,233,30,225,38,217,46,
+    209,54,201,62,193,70,185,78,177,86,169,94,161,102,153,110,145,118,137,126,129,
+    0,255,4,251,8,247,12,243,16,239,20,235,24,231,28,227,32,223,36,219,40,215,44,211,48,207,52,203,56,
+    199,60,195,64,191,68,187,72,183,76,179,80,175,84,171,88,167,92,163,96,159,100,155,104,151,108,147,
+    112,143,116,139,120,135,124,131,1,254,5,250,9,246,13,242,17,238,21,234,25,230,29,226,33,222,37,218,
+    41,214,45,210,49,206,53,202,57,198,61,194,65,190,69,186,73,182,77,178,81,174,85,170,89,166,93,162,
+    97,158,101,154,105,150,109,146,113,142,117,138,121,134,125,130,2,253,6,249,10,245,14,241,18,237,22,
+    233,26,229,30,225,34,221,38,217,42,213,46,209,50,205,54,201,58,197,62,193,66,189,70,185,74,181,78,
+    177,82,173,86,169,90,165,94,161,98,157,102,153,106,149,110,145,114,141,118,137,122,133,126,129,
+};
+constexpr uint16_t kAstcCunqOff[16] = {0,6,14,24,36,52,72,96,128,168,216,280,360,456,584,744};
+static_assert(sizeof kAstcWunqData == 142 && sizeof kAstcCunqData == 936, "ASTC unquantization table size");
+constexpr uint32_t kAstcTabWunq = 28 * 4;
+constexpr uint32_t kAstcTabCunq = kAstcTabWunq + 144;
+constexpr uint32_t kAstcTabSize = kAstcTabCunq + 936;
+
+struct AstcPush {
+    uint32_t in_base, out_base, width, height, bw, bh, bx, bslice, srgb;
+};
+struct AstcDecoder {
+    bool tried = false, ok = false, tab_uploaded = false;
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    gfx::Buffer tab;
+    VkDeviceSize ssbo_align = 256;
+    uint64_t textures = 0, regions = 0, texels = 0;
+};
+AstcDecoder g_astc;
+
+void astc_mem_barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst, VkAccessFlags2 da) {
+    VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    mb.srcStageMask = src;
+    mb.srcAccessMask = sa;
+    mb.dstStageMask = dst;
+    mb.dstAccessMask = da;
+    VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cb, &di);
+}
+
+bool gpu_astc_init() {
+    AstcDecoder& a = g_astc;
+    if (a.tried) return a.ok;
+    a.tried = true;
+    VkDevice d = vkdev();
+    VkPhysicalDeviceProperties props = {};
+    vkGetPhysicalDeviceProperties(device().physical(), &props);
+    a.ssbo_align = std::max<VkDeviceSize>(16, props.limits.minStorageBufferOffsetAlignment);
+    const VkDescriptorSetLayoutBinding b[3] = {
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    };
+    VkDescriptorSetLayoutCreateInfo sli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    sli.bindingCount = 3;
+    sli.pBindings = b;
+    if (vkCreateDescriptorSetLayout(d, &sli, nullptr, &a.set_layout) != VK_SUCCESS) return false;
+    VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AstcPush)};
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &a.set_layout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    if (vkCreatePipelineLayout(d, &pli, nullptr, &a.layout) != VK_SUCCESS) return false;
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof kAstcDecodeSpv;
+    mi.pCode = kAstcDecodeSpv;
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(d, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    const uint64_t t0 = ft::now_ns();
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = a.layout;
+    const VkResult pr = vkCreateComputePipelines(d, VK_NULL_HANDLE, 1, &ci, nullptr, &a.pipe);
+    vkDestroyShaderModule(d, m, nullptr);
+    if (pr != VK_SUCCESS) return false;
+    if (device().create_buffer(kAstcTabSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, gfx::MemoryUse::GpuOnly, &a.tab, "nvn astc tables") != VK_SUCCESS)
+        return false;
+    a.ok = true;
+    NXLOG_I(kTag, "gpu_astc: compute decoder ready (pipeline built in %.1f ms)", static_cast<double>(ft::now_ns() - t0) * 1e-6);
+    return true;
+}
+
+void gpu_astc_shutdown() {
+    AstcDecoder& a = g_astc;
+    if (a.pipe != VK_NULL_HANDLE) vkDestroyPipeline(vkdev(), a.pipe, nullptr);
+    if (a.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(vkdev(), a.layout, nullptr);
+    if (a.set_layout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(vkdev(), a.set_layout, nullptr);
+    if (a.tab) device().destroy_buffer(a.tab);
+    a = AstcDecoder{};
+}
+
+bool gpu_astc_decode(Frame& f, TexGpu& g, VkBuffer src, VkDeviceSize src_off, const PreparedTexture& prep) {
+    const uint32_t bw = prep.block_w, bh = prep.block_h;
+    if (bw < 4 || bh < 4 || bw > 12 || bh > 12 || !gpu_astc_init()) return false;
+    AstcDecoder& a = g_astc;
+
+    struct Region {
+        VkDeviceSize src_byte;
+        VkDeviceSize in_bytes, out_bytes;
+        uint32_t level, layer, w, h, slices, bx, by;
+    };
+    std::vector<Region> rg;
+    rg.reserve(prep.level.size() * g.layers);
+    for (uint32_t lv = 0; lv < prep.level.size(); ++lv) {
+        const PreparedLevel& pl = prep.level[lv];
+        const uint32_t bx = (pl.width + bw - 1) / bw;
+        const uint32_t by = (pl.height + bh - 1) / bh;
+        const VkDeviceSize in_bytes = static_cast<VkDeviceSize>(bx) * by * pl.depth * 16;
+        const VkDeviceSize out_bytes = static_cast<VkDeviceSize>(pl.width) * pl.height * pl.depth * 4;
+        const VkDeviceSize layer_stride = g.layers ? pl.size / g.layers : 0;
+        if (in_bytes == 0 || out_bytes == 0 || layer_stride < in_bytes) continue;
+        for (uint32_t layer = 0; layer < g.layers; ++layer) {
+            rg.push_back({src_off + pl.offset + static_cast<VkDeviceSize>(layer) * layer_stride, in_bytes, out_bytes, lv, layer, pl.width, pl.height, pl.depth, bx, by});
+        }
+    }
+    if (rg.empty()) return true;
+
+    constexpr VkDeviceSize kChunkOut = 32ull << 20;
+    VkDeviceSize cap_in = 0, cap_out = 0, ci = 0, co = 0;
+    for (const Region& r : rg) {
+        if (co && co + r.out_bytes > kChunkOut) ci = co = 0;
+        ci += r.in_bytes;
+        co += r.out_bytes;
+        if (ci > cap_in) cap_in = ci;
+        if (co > cap_out) cap_out = co;
+    }
+    cap_in = (cap_in + a.ssbo_align - 1) / a.ssbo_align * a.ssbo_align;
+
+    gfx::Buffer sb;
+    if (device().create_buffer(cap_in + cap_out, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               gfx::MemoryUse::GpuOnly, &sb, "nvn astc scratch") != VK_SUCCESS)
+        return false;
+    f.defer([sb]() mutable { device().destroy_buffer(sb); });
+
+    VkDescriptorSet ds = f.alloc_set(a.set_layout);
+    if (ds == VK_NULL_HANDLE) return false;
+    const VkDescriptorBufferInfo dbi[3] = {{sb.buffer, 0, cap_in}, {sb.buffer, cap_in, cap_out}, {a.tab.buffer, 0, kAstcTabSize}};
+    VkWriteDescriptorSet w[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w[i].dstSet = ds;
+        w[i].dstBinding = static_cast<uint32_t>(i);
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[i].pBufferInfo = &dbi[i];
+    }
+    vkUpdateDescriptorSets(vkdev(), 3, w, 0, nullptr);
+
+    if (!a.tab_uploaded) {
+        UploadAlloc ts = f.staging(kAstcTabSize);
+        if (!ts) return false;
+        uint32_t off[28];
+        for (int i = 0; i < 12; ++i) off[i] = kAstcTabWunq + kAstcWunqOff[i];
+        for (int i = 0; i < 16; ++i) off[12 + i] = kAstcTabCunq + kAstcCunqOff[i];
+        std::memset(ts.ptr, 0, kAstcTabSize);
+        std::memcpy(ts.ptr, off, sizeof off);
+        std::memcpy(ts.ptr + kAstcTabWunq, kAstcWunqData, sizeof kAstcWunqData);
+        std::memcpy(ts.ptr + kAstcTabCunq, kAstcCunqData, sizeof kAstcCunqData);
+        const VkBufferCopy cp = {ts.offset, 0, kAstcTabSize};
+        vkCmdCopyBuffer(f.cb, ts.buffer, a.tab.buffer, 1, &cp);
+        a.tab_uploaded = true;
+    }
+
+    const uint32_t srgb = g.format == VK_FORMAT_R8G8B8A8_SRGB ? 1u : 0u;
+    const uint32_t bpw = bw * bh <= 64 ? 64 / (bw * bh) : 1;
+    move_layout(f, g, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+    std::vector<VkBufferCopy> bcp;
+    std::vector<VkBufferImageCopy> icp;
+    bcp.reserve(rg.size());
+    icp.reserve(rg.size());
+    uint64_t decoded_texels = 0;
+
+    for (size_t i0 = 0, chunks = 0; i0 < rg.size(); ++chunks) {
+        size_t i1 = i0;
+        VkDeviceSize in = 0, out = 0;
+        bcp.clear();
+        icp.clear();
+        for (; i1 < rg.size() && (i1 == i0 || out + rg[i1].out_bytes <= kChunkOut); ++i1) {
+            bcp.push_back({rg[i1].src_byte, in, rg[i1].in_bytes});
+            in += rg[i1].in_bytes;
+            out += rg[i1].out_bytes;
+        }
+        if (chunks)
+            astc_mem_barrier(f.cb, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                             VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                             VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                             VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        vkCmdCopyBuffer(f.cb, src, sb.buffer, static_cast<uint32_t>(bcp.size()), bcp.data());
+        astc_mem_barrier(f.cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        vkCmdBindPipeline(f.cb, VK_PIPELINE_BIND_POINT_COMPUTE, a.pipe);
+        vkCmdBindDescriptorSets(f.cb, VK_PIPELINE_BIND_POINT_COMPUTE, a.layout, 0, 1, &ds, 0, nullptr);
+        VkDeviceSize ib = 0, ob = 0;
+        for (size_t i = i0; i < i1; ++i) {
+            const Region& r = rg[i];
+            const AstcPush pc = {static_cast<uint32_t>(ib / 16), static_cast<uint32_t>(ob / 4), r.w, r.h, bw, bh, r.bx, r.bx * r.by, srgb};
+            vkCmdPushConstants(f.cb, a.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+            vkCmdDispatch(f.cb, (r.bx + bpw - 1) / bpw, r.by, r.slices);
+            VkBufferImageCopy c = {};
+            c.bufferOffset = cap_in + ob;
+            c.bufferRowLength = r.w;
+            c.bufferImageHeight = r.h;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, r.level, r.layer, 1};
+            c.imageExtent = {r.w, r.h, r.slices};
+            icp.push_back(c);
+            ib += r.in_bytes;
+            ob += r.out_bytes;
+            decoded_texels += static_cast<uint64_t>(r.w) * r.h * r.slices;
+        }
+        astc_mem_barrier(f.cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        vkCmdCopyBufferToImage(f.cb, sb.buffer, g.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(icp.size()), icp.data());
+        i0 = i1;
+    }
+    move_layout(f, g, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    const uint64_t prev_tex = a.textures;
+    a.textures += 1;
+    a.regions += rg.size();
+    a.texels += decoded_texels;
+    if (prev_tex == 0 || a.textures / 256 != prev_tex / 256)
+        NXLOG_I(kTag, "gpu_astc: %llu textures, %llu regions, %.1f M texels decoded on the GPU so far",
+                static_cast<unsigned long long>(a.textures), static_cast<unsigned long long>(a.regions), static_cast<double>(a.texels) / 1e6);
+    return true;
+}
 }  // namespace
 
 void tex_ensure_current(Texture* t, Frame& f) {
@@ -2066,17 +2352,27 @@ void tex_ensure_current(Texture* t, Frame& f) {
         return;
     }
     if (!staged) std::memcpy(st.ptr, prep.data.data(), static_cast<size_t>(bytes));
-    std::vector<VkBufferImageCopy> regions;
-    regions.reserve(prep.level.size());
-    for (uint32_t i = 0; i < prep.level.size(); ++i) {
-        const PreparedLevel& pl = prep.level[i];
-        VkBufferImageCopy r = {};
-        r.bufferOffset = st.offset + pl.offset;
-        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, g->layers};
-        r.imageExtent = {pl.width, pl.height, pl.depth};
-        regions.push_back(r);
+    uint32_t upload_regions = 0;
+    if (prep.astc_gpu) {
+        if (!gpu_astc_decode(f, *g, st.buffer, st.offset, prep)) {
+            t->cpu_dirty.store(true);
+            return;
+        }
+        upload_regions = static_cast<uint32_t>(prep.level.size()) * g->layers;
+    } else {
+        std::vector<VkBufferImageCopy> regions;
+        regions.reserve(prep.level.size());
+        for (uint32_t i = 0; i < prep.level.size(); ++i) {
+            const PreparedLevel& pl = prep.level[i];
+            VkBufferImageCopy r = {};
+            r.bufferOffset = st.offset + pl.offset;
+            r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, g->layers};
+            r.imageExtent = {pl.width, pl.height, pl.depth};
+            regions.push_back(r);
+        }
+        upload_regions = static_cast<uint32_t>(regions.size());
+        copy_regions_to_image(f, *g, st.buffer, regions);
     }
-    copy_regions_to_image(f, *g, st.buffer, regions);
     {   // what the copy was given, for the texdump history line
         // Counted over the prepared data in host memory, never over the staging buffer: that one is write-combined, and reading
         // it back costs tens of ms per MB (a render thread upload of 9 MB took 1.7 s that way).
@@ -2087,7 +2383,7 @@ void tex_ensure_current(Texture* t, Frame& f) {
         g->h_last_bytes = bytes;
         g->h_last_nonzero = prep.data.empty() ? ~0ull : nz;   // ~0: the data came with the staging buffer (background job), not counted
         g->h_last_layers = g->layers;
-        g->h_last_regions = static_cast<uint32_t>(regions.size());
+        g->h_last_regions = upload_regions;
     }
     if (arm_later) tex_ww_arm_later(t, *g, have_hash, content_hash);
     g->uploaded = true;
@@ -2560,6 +2856,7 @@ void tex_shutdown() {
             device().destroy_image(set[i].img);
         }
     }
+    gpu_astc_shutdown();
     g_sh = Shared();
 }
 
