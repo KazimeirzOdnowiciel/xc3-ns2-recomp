@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
 #include "nxrt/nup.h"
+#include "nxrt/services_api.h"
 #include "nxrt/write_watch.h"
 
 namespace nxrt::services::fs {
@@ -354,7 +356,7 @@ void overlay_dir(Node& dir, const std::filesystem::path& host, ModStats& st,
         if (loose_out) {
             std::string key = lower_ascii(full_rel);
             while (!key.empty() && key[0] == '/') key.erase(key.begin());
-            if (key != "bf2.arh" && key != "bf2.ard") {
+            if (key != "bf2.arh" && key != "bf2.ard" && key != "bf3.arh" && key != "bf3.ard") {
                 (*loose_out)[key] = LooseModFile{wfile, size, st.name};
             }
         }
@@ -583,6 +585,27 @@ bool compose_arh_layers(const std::wstring& vanilla_arh, uint64_t ard_real_size,
     return true;
 }
 
+// Published immutable list of lower-case normalized RomFS paths provided by mods (no leading '/'), for lock-free
+// archive-bypass hooks (fsapi::romfs_mod_has).
+std::mutex g_mod_paths_mu;
+std::vector<std::unique_ptr<std::vector<std::string>>> g_mod_paths_keep;
+std::atomic<const std::vector<std::string>*> g_mod_paths{nullptr};
+
+void publish_mod_paths(const std::map<std::string, LooseModFile>& loose) {
+    auto v = std::make_unique<std::vector<std::string>>();
+    v->reserve(loose.size());
+    for (const auto& kv : loose) v->push_back(kv.first);   // std::map is already sorted
+    const std::vector<std::string>* raw = v.get();
+    {
+        std::lock_guard<std::mutex> lk(g_mod_paths_mu);
+        g_mod_paths_keep.push_back(std::move(v));
+        g_mod_paths.store(raw, std::memory_order_release);
+    }
+    if (!raw->empty()) {
+        NXLOG_I("mods", "mods: loose romfs index published (%zu path(s))", raw->size());
+    }
+}
+
 ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
     ModsResult out;
     // Every RomFS image is built here, the add-on packs included. A mod lays files over the *game's* romfs; overlaying
@@ -723,6 +746,7 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
     }
     NXLOG_I("mods", "mods: %u enabled, %u disabled, %u named in [mods] order", applied, off, static_cast<uint32_t>(order.size()));
     if (!out.recs.empty()) NXLOG_I("mods", "mods: %zu archive record(s) from .ard folders", out.recs.size());
+    publish_mod_paths(out.loose);
     return out;
 }
 
@@ -1557,3 +1581,33 @@ bool RomfsImage::file_extent(const std::string& path, uint64_t* offset, uint64_t
 }
 
 }  // namespace nxrt::services::fs
+
+namespace nxrt::services::fsapi {
+
+bool romfs_mod_has(const char* path) {
+    if (!path || !*path) return false;
+    const auto* v = fs::g_mod_paths.load(std::memory_order_acquire);
+    if (!v || v->empty()) return false;
+    while (*path == '/' || *path == '\\') ++path;
+    if (!*path) return false;
+    char buf[768];
+    size_t n = 0;
+    for (; path[n] && n + 1 < sizeof(buf); ++n) {
+        unsigned char c = static_cast<unsigned char>(path[n]);
+        if (c == '\\') c = '/';
+        else if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+        buf[n] = static_cast<char>(c);
+    }
+    if (path[n] != '\0') return false;
+    const std::string_view key(buf, n);
+    auto it = std::lower_bound(v->begin(), v->end(), key,
+                               [](const std::string& a, std::string_view b) { return std::string_view(a) < b; });
+    return it != v->end() && std::string_view(*it) == key;
+}
+
+size_t romfs_mod_count() {
+    const auto* v = fs::g_mod_paths.load(std::memory_order_acquire);
+    return v ? v->size() : 0;
+}
+
+}  // namespace nxrt::services::fsapi

@@ -20,6 +20,11 @@ uint32_t account_save_size(uint64_t uid_hi, uint64_t uid_lo, int64_t* size, int6
 // `path` is the path inside the save ("/bf2savefile.sav"). One hook at a time; nullptr removes it.
 using SaveIoHook = void (*)(const char* path, int64_t offset, uint8_t* data, uint64_t size, bool write);
 void set_save_io_hook(SaveIoHook hook);
+// Loose mod files overlaid onto RomFS (implemented in fs_romfs.cpp). Used by archive-bypass hooks (e.g. XC3's
+// ml::DevFileArchiver::getFileInfo) so mods shipping loose files under romfs/ override entries packed inside .arh/.ard
+// archives without needing Skyline plugins or archive repacking. Lock-free on the lookup hot path.
+bool romfs_mod_has(const char* path);
+size_t romfs_mod_count();
 }  // namespace fsapi
 
 // ---- fs (fs.cpp): the last file the calling thread read, so a texture can be named after its resource (debug, HANDOVER 87) -------

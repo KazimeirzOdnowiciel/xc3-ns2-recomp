@@ -58,6 +58,13 @@ struct GameViewportInfo {
 void set_game_viewport_info(uint32_t render_w, uint32_t render_h, uint32_t base_w, uint32_t base_h,
                             bool apply_present_crop, bool dlss_bypassed = false);
 GameViewportInfo game_viewport_info();
+// Local patch (XC3 NS2 ultrawide): record-time guest hooks matching jmars125/xc3-recomp's ui_fit / ui_rect.
+using TargetHook = void (*)(int width, int height, bool is_display);
+using UboBindHook = void (*)(uint32_t stage, int index, uint64_t addr, uint64_t size);
+using RectHook = void (*)(float rect[4], bool is_viewport);
+void set_uw_ui_hooks(TargetHook th, UboBindHook uh, RectHook rh);
+uint32_t guest_present_count();
+void note_guest_present();
 // Applies active NVN scene/output attachment scaling to `gvi` for status display (overlay HUD). Pure and unit-testable.
 GameViewportInfo scale_viewport_info(const GameViewportInfo& gvi, float scene_scale, float out_scale, uint32_t quality_out_h,
                                      int out_min = 1920);
