@@ -443,8 +443,16 @@ fn ini_value(dir: &Path, section: &str, key: &str) -> Option<String> {
 
 /// Maps [xc3] fps in nxrt.ini to (NXRT_XC3_FPS, NXRT_NVN_PRESENT_INTERVAL_HZ).
 fn fps_env_for_dir(dir: &Path) -> (String, String) {
-    match ini_value(dir, "xc3", "fps").as_deref() {
+    fps_env(ini_value(dir, "xc3", "fps").as_deref())
+}
+
+fn fps_env(value: Option<&str>) -> (String, String) {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("0") | Some("30") => ("0".into(), "30".into()),
+        // The runtime resolves these to the monitor's refresh rate (under [xc3] vrr, a little below it) and sets the
+        // present rate itself (nxrt::set_present_interval_hz wins over [nvn] present_interval_hz), so the word is handed
+        // over as it is. Mapping it to 60 here pinned every "display" player to 60 fps on a high refresh screen.
+        Some(v @ ("display" | "auto")) => (v.to_string(), "60".into()),
         Some(v) => match v.parse::<u32>() {
             Ok(n) if (31..=240).contains(&n) => {
                 let s = n.to_string();
@@ -618,6 +626,17 @@ mod tests {
         assert_eq!(fatal_message(""), "");
         assert_eq!(likely_cause("LIKELY CAUSE: the files are incomplete.\n\nHOST EXCEPTION").as_deref(), Some("The game stopped: the files are incomplete."));
         assert_eq!(likely_cause("HOST EXCEPTION 0xC0000005\n"), None);
+    }
+
+    #[test]
+    fn fps_setting_reaches_the_game() {
+        let e = |v: Option<&str>| fps_env(v);
+        assert_eq!(e(Some("display")), ("display".into(), "60".into()));
+        assert_eq!(e(Some(" Auto ")), ("auto".into(), "60".into()));
+        assert_eq!(e(Some("30")), ("0".into(), "30".into()));
+        assert_eq!(e(Some("120")), ("120".into(), "120".into()));
+        assert_eq!(e(Some("nonsense")), ("60".into(), "60".into()));
+        assert_eq!(e(None), ("60".into(), "60".into()));
     }
 
     #[test]
