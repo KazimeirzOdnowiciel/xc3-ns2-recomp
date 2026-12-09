@@ -27,24 +27,6 @@ import threading
 import time
 import zlib
 
-try:
-    from compression import zstd as _zstd_stdlib  # Python 3.14+
-    def _zstd_decompress(buf):
-        return _zstd_stdlib.decompress(buf)
-except ImportError:
-    try:
-        import zstandard as _zstd_pkg
-        # A ZstdDecompressor must not be shared between threads: scan() runs on a thread pool, and one shared context
-        # crashed the package's Python 3.13 with an access violation (0xC0000005) on the first archives. One per thread.
-        _zstd_local = threading.local()
-        def _zstd_decompress(buf):
-            dctx = getattr(_zstd_local, "dctx", None)
-            if dctx is None:
-                dctx = _zstd_local.dctx = _zstd_pkg.ZstdDecompressor()
-            return dctx.decompress(buf)
-    except ImportError:
-        _zstd_decompress = None
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract_embedded as ee  # noqa: E402
 
@@ -85,18 +67,15 @@ def blobs(path):
             while pos >= 0:
                 if pos + 0x30 <= size:
                     kind, unc, comp = struct.unpack_from("<III", mm, pos + 4)
-                    if 0 < comp <= size - pos - 0x30 and 0 < unc <= (1 << 30):
-                        data = None
-                        if kind == 1:
-                            try:
-                                data = zlib.decompress(mm[pos + 0x30:pos + 0x30 + comp])
-                            except zlib.error:
-                                data = None
-                        elif kind == 3 and _zstd_decompress is not None:
-                            try:
-                                data = _zstd_decompress(mm[pos + 0x30:pos + 0x30 + comp])
-                            except Exception:
-                                data = None
+                    # Only zlib records (kind 1). The zstd ones (kind 3) were tried: their blocks come out with the wrong stage
+                    # (fragment code labelled vertex, geometry code labelled vertex/fragment), which spirv-val rejects for some and
+                    # which crashed amdvlk64 in --prepare-shaders on a clean setup. A shader that only lives there is dumped by the
+                    # game when a scene needs it (work/missing) and translated with its real stage on the next Set up.
+                    if kind == 1 and 0 < comp <= size - pos - 0x30 and 0 < unc <= (1 << 30):
+                        try:
+                            data = zlib.decompress(mm[pos + 0x30:pos + 0x30 + comp])
+                        except zlib.error:
+                            data = None
                         if data is not None and len(data) == unc:
                             yield data
                 pos = mm.find(XBC1, pos + 4)
