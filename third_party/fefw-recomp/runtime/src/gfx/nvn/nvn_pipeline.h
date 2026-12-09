@@ -187,8 +187,8 @@ uint64_t pipelines_built_at_draw();          // whole pipelines the render threa
 void render_thread_builds(double* whole_ms, uint64_t* compute, double* compute_ms);
 // [nvn] pipe_skip, keys built whole: draws skipped while their whole pipeline was built in the background, builds queued, one-shot draws that built or waited.
 void whole_defer_stats(uint64_t* deferred, uint64_t* queued, uint64_t* blocked);
-// Bytes of one captured vertex of the vertex shader's transform feedback variant (0: none could be made).
-uint32_t xfb_stride(const ShaderInfo* vs);
+// Bytes of one captured vertex of the stage's (vertex or geometry) transform feedback variant (0: none could be made).
+uint32_t xfb_stride(const ShaderInfo* stage, uint32_t gs_topo = 0xffu);
 
 // Persistent buffers every draw may bind: the driver constants (c[0]) image and a shader's constant data (c[1]).
 VkBuffer constant_data_buffer(const ShaderInfo* s, VkDeviceSize* range);
