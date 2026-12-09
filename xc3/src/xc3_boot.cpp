@@ -1624,9 +1624,9 @@ static Xc3RenderIntent resolve_xc3_render_intent() {
             if (asp > 1.85 || asp < 1.72) {
                 double tw = static_cast<double>(g_boot_win_w);
                 double th = static_cast<double>(g_boot_win_h);
-                if (tw > 3840.0) { th *= 3840.0 / tw; tw = 3840.0; }
+                if (tw > 7680.0) { th *= 7680.0 / tw; tw = 7680.0; }
                 if (th > 2160.0) { tw *= 2160.0 / th; th = 2160.0; }
-                int32_t uw_w = std::clamp<int32_t>((static_cast<int32_t>(std::llround(tw)) + 8) & ~15, 640, 3840);
+                int32_t uw_w = std::clamp<int32_t>((static_cast<int32_t>(std::llround(tw)) + 8) & ~15, 640, 7680);
                 int32_t uw_h = std::clamp<int32_t>((static_cast<int32_t>(std::llround(th)) + 4) & ~7, 360, 2160);
                 r.ultrawide = true;
                 r.uw_base_w = uw_w;
