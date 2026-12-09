@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.0.2
+
+- **Red particles and explosion effects are back** (#4, #11). The particle systems stream their state out of a geometry shader;
+  that stage is now captured, and its unwritten output components are zeroed as the console does (Vulkan leaves them
+  undefined, which launched the particles off screen).
+- **Frame rate** (#2, #11): the asynchronous-replay defaults (`mirror_capture`, `snapshot_instances`, `present_ahead`, all
+  `auto`) now also apply on game version 3.0.0, so the game thread no longer waits on the GPU where the card has the video
+  memory for it. Settings you made in `nxrt.ini` still win.
+- **GPU pipelines are prepared during setup**: the setup pairs the game's vertex, fragment and geometry shaders and builds the
+  pipeline cache ahead, which reduces the stutter the first time an effect appears. The shipped pipeline list is merged into
+  the one your install already recorded, and the shader blocks the game dumped while you played are translated on the next
+  Set up.
+- **Menus at 1440p output** keep their size (#3).
+- **Native HDR** on game version 3.0.0 (scene highlights above paper white, HUD held at paper white), and the device loss when
+  opening the X menu with native HDR is fixed.
+- **Mods**: code-cave patches may use the padding after an NSO segment.
+- Updating from 0.0.1: see the release page. Your saves, settings and the extracted game stay.
+
 ## 0.0.1 – first public release (release candidate)
 
 - One input: your own *Xenoblade Chronicles 3 – Nintendo Switch 2 Edition* `.nup` (v3.0.0). The
