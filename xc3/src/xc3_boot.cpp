@@ -401,6 +401,41 @@ nxrt::gfx::Renderer *g_renderer = nullptr;   // for the F12 screenshot hotkey
 // live part off (a scripted run that must not see the keyboard).
 void route_record(const nxrt::hid::InputSnapshot &s);   // XC3_ROUTE_OUT (see "replay routes" below)
 
+// A controller chord from nxrt.ini: Switch buttons joined by '+' with the [gfx] overlay_pad names ("zl+rstick"; l3/r3 also
+// work), "none"/"off"/"" = no chord. An unknown term turns the chord off and says so once per key and value.
+uint64_t xc3_pad_chord(std::string v, const char* key) {
+    using namespace nxrt::hid;
+    for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    v.erase(std::remove_if(v.begin(), v.end(), [](char c) { return c == ' ' || c == '\t'; }), v.end());
+    if (v.empty() || v == "none" || v == "off" || v == "false" || v == "0") return 0;
+    static const std::pair<const char*, NpadButtonBit> kNames[] = {
+        {"a", kBtnA},         {"b", kBtnB},         {"x", kBtnX},         {"y", kBtnY},          {"l", kBtnL},
+        {"r", kBtnR},         {"zl", kBtnZL},       {"zr", kBtnZR},       {"plus", kBtnPlus},    {"minus", kBtnMinus},
+        {"up", kBtnUp},       {"down", kBtnDown},   {"left", kBtnLeft},   {"right", kBtnRight},  {"lstick", kBtnStickL},
+        {"rstick", kBtnStickR}, {"l3", kBtnStickL}, {"r3", kBtnStickR}};
+    uint64_t bits = 0;
+    size_t from = 0;
+    while (from <= v.size()) {
+        size_t plus = v.find('+', from);
+        if (plus == std::string::npos) plus = v.size();
+        const std::string name = v.substr(from, plus - from);
+        bool found = false;
+        for (const auto& kv : kNames)
+            if (name == kv.first) { bits |= btn(kv.second); found = true; }
+        if (!found) {
+            static std::string warned;
+            const std::string tag = std::string(key) + "=" + v;
+            if (warned != tag) {
+                warned = tag;
+                NXLOG_W("input", "[xc3] %s: unknown button '%s' in '%s'; the chord is off", key, name.c_str(), v.c_str());
+            }
+            return 0;
+        }
+        from = plus + 1;
+    }
+    return bits;
+}
+
 class LiveInput final : public nxrt::hid::ManualInputSource {
 public:
     void poll(nxrt::hid::InputSnapshot &out) override {
@@ -944,68 +979,78 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     }
     const uint64_t b_all = kb | pb;
     const int sx = kx ? kx : px, sy = ky ? ky : py, rx = klx ? klx : prx, ry = kly ? kly : pry;
-    // Gamepad chords for 3D Navigation (Minus+Plus stays the F1 menu):
-    //   ZL + L3 = toggle 3D nav mode (F3)
-    //   ZL + R3 = open/close 3D nav destination picker (F4)
-    // ZL + R3 is also the game's own camera reset (issue #10), so by default ([xc3] nav_picker_pad = hold) the picker opens
-    // only once the chord is held for kPickerHoldNs. While it is held R3 is kept from the game; a shorter press is handed
-    // over on release as a ZL + R3 tap (kPickerTapNs long, so a 30 Hz guest poll sees it) and the camera resets as before.
-    // `tap` is the old instant chord, `off` leaves ZL + R3 to the game entirely (F4 still opens the picker).
+    // Gamepad chords for 3D Navigation (Minus+Plus stays the F1 menu), remappable in F1 > Overlay > Controller Shortcuts:
+    //   [xc3] nav_pad_toggle (default ZL + L3) = toggle 3D nav mode (F3)
+    //   [xc3] nav_pad_picker (default ZL + R3) = open/close 3D nav destination picker (F4)
+    // ZL + R3 is also the game's own camera reset (issue #10). With [xc3] nav_pad_hold (default on) a chord acts only once
+    // it is held for kChordHoldNs; the buttons that completed it are kept from the game meanwhile, and a shorter press is
+    // handed over on release as a kChordTapNs press of the whole chord (long enough for a 30 Hz guest poll), so the game's
+    // own use of the same buttons keeps working. With F1 or the picker open the game sees no pad input, so a chord acts at once.
     static uint64_t nav_pad_prev = 0;
     static uint64_t nav_pad_mask = 0;
     static uint64_t nav_pad_inject = 0;
     {
-        enum class PickerPad { Hold, Tap, Off };
-        static const PickerPad picker_pad = [] {
-            std::string v = nxrt::config_get_str("xc3", "nav_picker_pad", "hold");
-            for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (v == "tap") return PickerPad::Tap;
-            if (v == "off" || v == "none" || v == "false" || v == "0") return PickerPad::Off;
-            if (v != "hold") NXLOG_W("input", "unknown [xc3] nav_picker_pad '%s': using hold", v.c_str());
-            return PickerPad::Hold;
-        }();
-        constexpr uint64_t kPickerHoldNs = 450ull * 1000000ull;
-        constexpr uint64_t kPickerTapNs = 100ull * 1000000ull;
-        static uint64_t hold_since = 0;      // R3 pressed with ZL held, picker not toggled yet (0: none pending)
-        static bool hold_fired = false;      // the hold toggled the picker; R3 stays away from the game until released
-        static uint64_t tap_until = 0;       // a short press is being handed to the game until this time
+        struct ChordState {
+            uint64_t bits = 0;       // the chord (0: off)
+            uint64_t since = 0;      // the chord went down and has not acted yet (0: nothing pending)
+            uint64_t withheld = 0;   // the buttons that completed it, kept from the game while it is pending or after it acted
+            bool fired = false;      // the hold acted; the withheld buttons stay away from the game until released
+            uint64_t tap_until = 0;  // a short press is being handed to the game until this time
+        };
+        static ChordState chords[2];   // 0: nav toggle, 1: picker
+        static bool hold = true;
+        static uint64_t next_read = 0;
+        constexpr uint64_t kChordHoldNs = 450ull * 1000000ull;
+        constexpr uint64_t kChordTapNs = 100ull * 1000000ull;
         const uint64_t now = nxrt::platform::ticks_ns();
-        const uint64_t zl = btn(kBtnZL), r3 = btn(kBtnStickR);
-        const uint64_t chord_f3 = zl | btn(kBtnStickL);
-        const uint64_t chord_f4 = zl | r3;
+        if (now >= next_read) {   // F1 writes the keys live; re-read twice a second
+            next_read = now + 500ull * 1000000ull;
+            const uint64_t t = xc3_pad_chord(nxrt::config_get_str("xc3", "nav_pad_toggle", "zl+lstick"), "nav_pad_toggle");
+            const uint64_t k = xc3_pad_chord(nxrt::config_get_str("xc3", "nav_pad_picker", "zl+rstick"), "nav_pad_picker");
+            if (t != chords[0].bits) chords[0] = ChordState{t};
+            if (k != chords[1].bits) chords[1] = ChordState{k};
+            hold = nxrt::config_get_bool("xc3", "nav_pad_hold", true);
+        }
         const uint64_t fresh_pb = pb & ~nav_pad_prev;
-        if (!menu_blocked && (pb & chord_f3) == chord_f3 && (fresh_pb & chord_f3)) {
-            xc3::nav::toggle();
-            nav_pad_mask |= chord_f3;
-        }
-        const bool chord_down = (pb & chord_f4) == chord_f4;
-        const bool chord_fresh = chord_down && (fresh_pb & chord_f4);
-        // With the picker (or F1) open the game sees no pad input anyway, so the chord closes it at once.
-        const bool instant = picker_pad == PickerPad::Tap || nxrt::play::overlay_blocks_game();
-        if (picker_pad != PickerPad::Off && chord_fresh && instant) {
-            nxrt::play::toggle_picker();
-            nav_pad_mask |= chord_f4;
-            hold_since = 0;
-        } else if (picker_pad == PickerPad::Hold && chord_fresh && !menu_blocked && !hold_since && !hold_fired) {
-            hold_since = now ? now : 1;
-        }
-        if (hold_since || hold_fired) {
-            if (!(pb & r3)) {
-                // R3 let go: a press that never reached the hold is the game's camera reset after all.
-                if (hold_since && !hold_fired) tap_until = now + kPickerTapNs;
-                hold_since = 0;
-                hold_fired = false;
-            } else {
-                if (hold_since && chord_down && now - hold_since >= kPickerHoldNs) {
-                    nxrt::play::toggle_picker();
-                    hold_since = 0;
-                    hold_fired = true;
-                    NXLOG_I("input", "ZL+R3 held: destination picker toggled");
-                }
-                nav_pad_mask |= r3;
+        nav_pad_inject = 0;
+        for (int i = 0; i < 2; ++i) {
+            ChordState& c = chords[i];
+            if (!c.bits) continue;
+            auto act = [&] {
+                if (i == 0) xc3::nav::toggle();
+                else nxrt::play::toggle_picker();
+            };
+            const bool down = (pb & c.bits) == c.bits;
+            const bool fresh = down && (fresh_pb & c.bits);
+            // the nav toggle keeps its old rule: not while F1 or the picker is open
+            const bool allowed = i == 1 || !menu_blocked;
+            if (fresh && allowed && (!hold || menu_blocked)) {
+                act();
+                nav_pad_mask |= c.bits;
+                c.since = 0;
+            } else if (fresh && allowed && hold && !c.since && !c.fired) {
+                c.since = now ? now : 1;
+                c.withheld = fresh_pb & c.bits;
             }
+            if (c.since || c.fired) {
+                if ((pb & c.withheld) != c.withheld) {
+                    // let go before the hold: the press belongs to the game after all
+                    if (c.since && !c.fired) c.tap_until = now + kChordTapNs;
+                    c.since = 0;
+                    c.fired = false;
+                    c.withheld = 0;
+                } else {
+                    if (c.since && down && now - c.since >= kChordHoldNs) {
+                        act();
+                        c.since = 0;
+                        c.fired = true;
+                        NXLOG_I("input", "%s chord held: %s", i == 0 ? "nav toggle" : "picker", i == 0 ? "3D nav toggled" : "destination picker toggled");
+                    }
+                    nav_pad_mask |= c.withheld;
+                }
+            }
+            if (now < c.tap_until) nav_pad_inject |= c.bits;
         }
-        nav_pad_inject = (now < tap_until) ? chord_f4 : 0;
         nav_pad_mask &= pb;
         nav_pad_prev = pb;
     }
@@ -4141,6 +4186,21 @@ int main(int argc, char **argv) {
                 xc3::prompts::tick();
             });
             nxrt::play::set_picker(xc3::nav::make_picker_callbacks());
+            // F1 > Overlay > Controller Shortcuts: the two 3D navigation chords (LiveInput re-reads them live)
+            static const nxrt::play::PadChordSetting kNavChords[] = {
+                {"nav_pad_picker", "xc3", "nav_pad_picker", "zl+rstick", "3D 导航目标选择", "3D Navigation Target",
+                 "打开 / 关闭 3D 导航目标列表 (键盘 F4)。默认 ZL + R3 也是游戏自带的视角复位，可在此换成其他组合。",
+                 "Opens or closes the 3D Navigation Target list (F4 on the keyboard). The default ZL + R3 is also the game's own "
+                 "camera reset; pick another chord here if it gets in the way."},
+                {"nav_pad_toggle", "xc3", "nav_pad_toggle", "zl+lstick", "3D 导航开关", "3D Navigation on / off",
+                 "开关 3D 导航指引 (键盘 F3)。", "Turns the 3D navigation guide on or off (F3 on the keyboard)."},
+            };
+            static const nxrt::play::PadChordToggle kNavHold = {
+                "nav_pad_hold", "xc3", "nav_pad_hold", true, "长按触发", "Hold to trigger",
+                "开启时需按住组合约 0.45 秒才会触发；短按会原样交给游戏 (例如 ZL + R3 视角复位)。",
+                "On: hold the chord for about 0.45 s to trigger it, and a short press goes to the game as usual (e.g. ZL + R3 "
+                "camera reset). Off: the chord triggers on the press."};
+            nxrt::play::set_pad_chord_settings(kNavChords, 2, &kNavHold);
         }
     }
     // Input: the hid service reads this source every 5 ms. It is live (keyboard + first gamepad, see LiveInput above)
