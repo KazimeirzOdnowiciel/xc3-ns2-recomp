@@ -651,6 +651,14 @@ NXTEST(pool_arrays_sample_by_handle) {
 
 NXTEST(vb_realign_unaligned_offset_and_stride) {
     REQUIRE(cache_ready());
+    // This case checks the vertex fetch, not pipeline libraries: with [nvn] gpl on, the first draw of a fresh program came out
+    // black under CPU load (6 of 6 runs with 16 busy cores, also with gpl_async off; 0 of 4 with gpl off), which made the case
+    // fail at random. Whole pipelines for its draws, and [nvn] gpl back to what it was when the case ends.
+    struct GplOff {
+        std::string prev = nxrt::config_get_str("nvn", "gpl", "1");
+        GplOff() { nxrt::config_set("nvn", "gpl", "0"); }
+        ~GplOff() { nxrt::config_set("nvn", "gpl", prev.c_str()); }
+    } gpl_off;
     App app;
     App::Opts o;
     o.width = kW;
