@@ -2234,10 +2234,11 @@ def step_shaders_package(r, repo, install, py, jobs):
             progress(line)
 
         blocks = install / "build" / "shader-blocks"
+        programs_out = spirv.parent / "programs.bin"
         ex = [str(py), str(extractor)]
         for folder in addon_romfs:             # the game's shaders sit in its data (add-on 9) and in the DLC packs
             ex += ["--romfs", str(folder)]
-        ex += ["--out", str(blocks), "--jobs", str(n)]
+        ex += ["--out", str(blocks), "--programs", str(programs_out), "--jobs", str(n)]
         r.note_progress("reading the game's shaders")
         rc = r.run(ex, cwd=repo, on_line=lambda line: r.note_progress(line.strip()[:140]) if "files" in line else None)
         if rc != 0:
