@@ -944,23 +944,68 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     }
     const uint64_t b_all = kb | pb;
     const int sx = kx ? kx : px, sy = ky ? ky : py, rx = klx ? klx : prx, ry = kly ? kly : pry;
-    // Gamepad chords for 3D Navigation (conflict-free with XC3 field controls and Minus+Plus F1 menu):
+    // Gamepad chords for 3D Navigation (Minus+Plus stays the F1 menu):
     //   ZL + L3 = toggle 3D nav mode (F3)
     //   ZL + R3 = open/close 3D nav destination picker (F4)
+    // ZL + R3 is also the game's own camera reset (issue #10), so by default ([xc3] nav_picker_pad = hold) the picker opens
+    // only once the chord is held for kPickerHoldNs. While it is held R3 is kept from the game; a shorter press is handed
+    // over on release as a ZL + R3 tap (kPickerTapNs long, so a 30 Hz guest poll sees it) and the camera resets as before.
+    // `tap` is the old instant chord, `off` leaves ZL + R3 to the game entirely (F4 still opens the picker).
     static uint64_t nav_pad_prev = 0;
     static uint64_t nav_pad_mask = 0;
+    static uint64_t nav_pad_inject = 0;
     {
-        const uint64_t chord_f3 = btn(kBtnZL) | btn(kBtnStickL);
-        const uint64_t chord_f4 = btn(kBtnZL) | btn(kBtnStickR);
+        enum class PickerPad { Hold, Tap, Off };
+        static const PickerPad picker_pad = [] {
+            std::string v = nxrt::config_get_str("xc3", "nav_picker_pad", "hold");
+            for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (v == "tap") return PickerPad::Tap;
+            if (v == "off" || v == "none" || v == "false" || v == "0") return PickerPad::Off;
+            if (v != "hold") NXLOG_W("input", "unknown [xc3] nav_picker_pad '%s': using hold", v.c_str());
+            return PickerPad::Hold;
+        }();
+        constexpr uint64_t kPickerHoldNs = 450ull * 1000000ull;
+        constexpr uint64_t kPickerTapNs = 100ull * 1000000ull;
+        static uint64_t hold_since = 0;      // R3 pressed with ZL held, picker not toggled yet (0: none pending)
+        static bool hold_fired = false;      // the hold toggled the picker; R3 stays away from the game until released
+        static uint64_t tap_until = 0;       // a short press is being handed to the game until this time
+        const uint64_t now = nxrt::platform::ticks_ns();
+        const uint64_t zl = btn(kBtnZL), r3 = btn(kBtnStickR);
+        const uint64_t chord_f3 = zl | btn(kBtnStickL);
+        const uint64_t chord_f4 = zl | r3;
         const uint64_t fresh_pb = pb & ~nav_pad_prev;
         if (!menu_blocked && (pb & chord_f3) == chord_f3 && (fresh_pb & chord_f3)) {
             xc3::nav::toggle();
             nav_pad_mask |= chord_f3;
         }
-        if ((pb & chord_f4) == chord_f4 && (fresh_pb & chord_f4)) {
+        const bool chord_down = (pb & chord_f4) == chord_f4;
+        const bool chord_fresh = chord_down && (fresh_pb & chord_f4);
+        // With the picker (or F1) open the game sees no pad input anyway, so the chord closes it at once.
+        const bool instant = picker_pad == PickerPad::Tap || nxrt::play::overlay_blocks_game();
+        if (picker_pad != PickerPad::Off && chord_fresh && instant) {
             nxrt::play::toggle_picker();
             nav_pad_mask |= chord_f4;
+            hold_since = 0;
+        } else if (picker_pad == PickerPad::Hold && chord_fresh && !menu_blocked && !hold_since && !hold_fired) {
+            hold_since = now ? now : 1;
         }
+        if (hold_since || hold_fired) {
+            if (!(pb & r3)) {
+                // R3 let go: a press that never reached the hold is the game's camera reset after all.
+                if (hold_since && !hold_fired) tap_until = now + kPickerTapNs;
+                hold_since = 0;
+                hold_fired = false;
+            } else {
+                if (hold_since && chord_down && now - hold_since >= kPickerHoldNs) {
+                    nxrt::play::toggle_picker();
+                    hold_since = 0;
+                    hold_fired = true;
+                    NXLOG_I("input", "ZL+R3 held: destination picker toggled");
+                }
+                nav_pad_mask |= r3;
+            }
+        }
+        nav_pad_inject = (now < tap_until) ? chord_f4 : 0;
         nav_pad_mask &= pb;
         nav_pad_prev = pb;
     }
@@ -989,7 +1034,7 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     }
     const uint64_t menu_mask = nxrt::play::note_external_pad(b_all, sx, sy, rx, ry) | nav_pad_mask | leader_chord.pad_mask;
     if (menu_blocked) return;
-    const uint64_t b = b_all & ~menu_mask;
+    const uint64_t b = (b_all & ~menu_mask) | nav_pad_inject;
     if (!b && !sx && !sy && !rx && !ry) return;
     // player 1 and the handheld entry the service also fills (XC3 asks for both)
     for (uint32_t slot : {0u, 9u}) {

@@ -81,7 +81,7 @@ struct PickerItem {
 };
 
 struct PickerStrings {
-    std::string title = "3D Navigation Target  [F4 / ZL+R3]";
+    std::string title = "3D Navigation Target  [F4 / hold ZL+R3]";
     std::string active_pin_prefix = "Custom Pin:";
     std::string clear_pin_btn = "[X] Resume Quest Tracking";
     std::string search_hint = "Search landmarks, NPCs, chests...";
