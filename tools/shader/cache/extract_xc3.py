@@ -34,9 +34,14 @@ try:
 except ImportError:
     try:
         import zstandard as _zstd_pkg
-        _zstd_dctx = _zstd_pkg.ZstdDecompressor()
+        # A ZstdDecompressor must not be shared between threads: scan() runs on a thread pool, and one shared context
+        # crashed the package's Python 3.13 with an access violation (0xC0000005) on the first archives. One per thread.
+        _zstd_local = threading.local()
         def _zstd_decompress(buf):
-            return _zstd_dctx.decompress(buf)
+            dctx = getattr(_zstd_local, "dctx", None)
+            if dctx is None:
+                dctx = _zstd_local.dctx = _zstd_pkg.ZstdDecompressor()
+            return dctx.decompress(buf)
     except ImportError:
         _zstd_decompress = None
 
