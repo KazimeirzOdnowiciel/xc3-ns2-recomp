@@ -4,3 +4,11 @@
 # Do not copy them here: those addresses point at unrelated code in XC1 DE's main. Re-find each one in XC1 DE
 # (tools\analysis\symat.py names an address) and add it as "entryhook <address>" or "midhook <address>".
 #  - ASCII only: the lifter reads this file with the locale encoding, and a non-ASCII byte breaks the lift.
+#
+# XC3 Switch 2 Edition 3.0.0 main (build id D93B70BC...). xc3/src/xc3_zstd.cpp checks the code at each address
+# before it registers a hook, so on another build these stay inert.
+# The game's zstd stream decoder ([xc3] host_zstd): the only three calls into the zstd library in main, all from the
+# xbc1 stream reader at 0x710144cea0.
+entryhook 0x710145c6b0   # ZSTD_createDStream_advanced
+entryhook 0x710145c790   # ZSTD_freeDStream
+entryhook 0x710145c840   # ZSTD_decompressStream

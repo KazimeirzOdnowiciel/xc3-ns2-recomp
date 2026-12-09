@@ -5,7 +5,7 @@ somewhere to fire. One file per module.
 
 | file | what it carries |
 |---|---|
-| `sites-main.txt` | empty on purpose: the `main`-relative sites of the fork's other binary point at unrelated code here. They have to be re-found in this game's `main` (frame boundary, frame rate, native resolution) before any is added |
+| `sites-main.txt` | the three zstd stream functions `xc3/src/xc3_zstd.cpp` runs on the host (`[xc3] host_zstd`). The `main`-relative sites of the fork's other binary point at unrelated code here: they have to be re-found in this game's `main` (frame boundary, frame rate, native resolution) before any is added |
 | `sites-sdk.txt` | the `nn::os` thread manager constructor and the VAMM address-region initialiser (they read state the console's boot loader would have set up), plus `nn::fs` path and mount functions for tracing |
 | `sites-rtld.txt` | a few `rtld` helpers |
 

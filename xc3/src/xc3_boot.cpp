@@ -2127,6 +2127,8 @@ static void ns2_patch_resolution_table(uint64_t main_base, unsigned w, unsigned 
             static_cast<unsigned long long>(kNs2ResTableOff), bw, bh, want[12], want[13]);
 }
 
+void xc3_arm_host_zstd(uint64_t main_base);   // xc3_zstd.cpp: the game's zstd streams on the host's libzstd
+
 static void arm_xc3_ns2_hooks(uint64_t main_base) {
     const uint64_t page_addr = main_base + kNs2PatchPageOff;
     if (!nxrt::mem::reserve_fixed(page_addr, 0x10000, "xc3_ns2_patch") ||
@@ -4246,6 +4248,7 @@ int main(int argc, char **argv) {
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
     arm_uw_ui();
     arm_xc3_ns2_hooks(main_base);
+    xc3_arm_host_zstd(main_base);
     if (!xc3_main_sites_enabled()) {
         NXLOG_W("boot", "XC3 main-relative hooks and probes are NOT armed (XC1 DE main differs; set XC3_ARM_XC3_MAIN_SITES to force)");
     } else {   // closed after the XC3_TRACE_LAUNCHER block below; body left unindented to keep the diff against XC3 readable
