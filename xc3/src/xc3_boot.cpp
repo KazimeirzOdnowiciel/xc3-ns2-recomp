@@ -1395,22 +1395,20 @@ static void arm_manual_exposure_ring_fix_301(uint64_t main_base) {
     }
 }
 
-static void arm_frame_rate(uint64_t main_base) {
-    const int64_t fps = nxrt::config_get_int("xc3", "fps", 0);
+// NVN performance/correctness defaults that do not depend on main-relative hook addresses (must run on 3.0.0 as well as
+// builds with XC3_ARM_XC3_MAIN_SITES). User settings in nxrt.ini or NXRT_* env vars always win (config_has check).
+static void arm_xc3_nvn_defaults() {
+    static bool done = false;
+    if (done) return;
+    done = true;
     // [nvn] present_ahead (HANDOVER 61): the guest used to be kept from leading the replay because it rewrote data the GPU was
     // still reading (torn / scrambled parts of the picture). [nvn] mirror_capture gives every submission the buffer bytes of its own
     // submit call and the GPU no longer reads guest memory live, so the guest may lead by one frame: replay and game overlap, which
-    // is what holds 60 fps. The capture needs whole-pool copies in video memory, so all three are "auto": the runtime turns the
-    // capture on when the copies' budget can hold them (a 16 GB card, not a 12 GB one, an APU or a Steam Deck), and then leads by one
-    // frame without A7's per-draw instance snapshots; otherwise all stays as it was (no lead, snapshots on). Settings the player made win.
-    // A stamp the log can be checked against: with two ways to build the runtime (this exe or the package's xc3_rt.dll),
-    // "which binary ran" decided several tests on 2026-11-21. XC3_BUILD_STAMP is the tag and commit the build came from
-    // (see the top of this file); the media model below still needs its own bump whenever film/decode changes.
+    // is what holds high frame rates. The capture needs whole-pool copies in video memory, so all three are "auto": the runtime turns
+    // the capture on when the copies' budget can hold them (a 16 GB card, not a 12 GB one, an APU or a Steam Deck), and then leads by
+    // one frame without A7's per-draw instance snapshots; otherwise all stays as it was (no lead, snapshots on). Settings the player made win.
     NXLOG_I("xc3", "build stamp: %s media (end of stream is a separate output; the placeholder track ends with the picture)",
             XC3_BUILD_STAMP);
-    // The NXRT_* switches this run got, one line, so a log says which launch chain produced it. 2026-11-26: a dev
-    // profile that had lost NXRT_NVN_EARLYZ_FS=auto looked like a rendering regression in the code, and nothing in the
-    // log said the switch was missing. Paths are left out (they are long and say nothing about behaviour).
     {
         std::string switches;
         if (LPCH block = ::GetEnvironmentStringsA()) {
@@ -1439,6 +1437,11 @@ static void arm_frame_rate(uint64_t main_base) {
     if (!nxrt::config_has("nvn", "early_fragment_tests")) nxrt::config_set("nvn", "early_fragment_tests", "early");
     NXLOG_I("xc3", "present_ahead = %s (auto = 1 while [nvn] mirror_capture is on, else 0; [nvn] present_ahead overrides this default)",
             nxrt::config_get_str("nvn", "present_ahead", "").c_str());
+}
+
+static void arm_frame_rate(uint64_t main_base) {
+    const int64_t fps = nxrt::config_get_int("xc3", "fps", 0);
+    arm_xc3_nvn_defaults();
     const uint64_t period_addr = main_base + 0xf65a44;      // the 1/60 the vsync-period virtual loads (0x3C888889) on 3.0.0
     float old = 0.0f;
     const bool has_300_slot = nxrt::mem::is_mapped(period_addr, 4) &&
@@ -4247,6 +4250,7 @@ int main(int argc, char **argv) {
     // Model-spawn probe (XC3_MODEL_PROBE=1): "did the engine ever create this model?", logged with its arguments. Works
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
     arm_uw_ui();
+    arm_xc3_nvn_defaults();
     arm_xc3_ns2_hooks(main_base);
     xc3_arm_host_zstd(main_base);
     if (!xc3_main_sites_enabled()) {
