@@ -57,6 +57,7 @@
 #include <vector>
 
 #include "xc3ns2/xc3ns2_game.h"
+#include "xc3_face_map.h"
 #include "xc3_modules.h"
 #include "xc3_nav_overlay.h"
 #include "xc3_party_overlay.h"
@@ -814,9 +815,14 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
         // every poll with zeros - taking list[0] then reads as "the controller is dead" while it is perfectly fine
         // (HANDOVER 40.43). Merging also survives SDL handing a re-attached pad a new instance id.
         static int last_active_kind = -1;
-        static bool prev_south = false, prev_east = false;
-        static bool south_swap_latch = false, east_swap_latch = false;
-        bool any_south = false, any_east = false;
+        // Per-position rising-edge latch (south, east, west, north): the Switch button a face button presses is chosen
+        // when it goes down and kept until it is released, so changing [prompts] style/confirm or [pad] label_abxy in F1
+        // while a button is held never releases one Switch button and presses another mid-hold.
+        static bool prev_face[4] = {};
+        static uint64_t face_latch[4] = {};
+        bool any_face[4] = {};
+        uint64_t want_face[4] = {};
+        const xc3::face_map::Inputs face_in{pcfg.prompt_style, pcfg.prompt_confirm, pcfg.label_abxy};
         int fallback_kind = -1;
         bool last_present = false;
         for (size_t i = 0; i < n; ++i) {
@@ -840,25 +846,20 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             if (pad_active) { last_active_kind = cur_kind; last_present = true; }
             auto has = [&](int bit) { return (m >> bit) & 1u; };
             auto hasr = [&](int bit) { return (raw.raw_buttons >> bit) & 1u; };
-            // Context-aware face mapping synchronized with xc3::prompts:
-            // - Outside battle on Xbox/PlayStation: South=Confirm(A), East=Cancel(B), North=X, West=Y.
-            // - In battle (and always on Switch): positional diamond (East=A/Special, South=B/Bottom Art/QTE, North=X, West=Y).
-            // - Legacy [pad] label_abxy = 1 fallback: preserved whenever prompts::tick() is inactive (e.g. headless)
-            //   or [prompts] style = switch is explicitly combined with label_abxy = 1, so existing configs never silently lose A=A.
-            // Per-button rising-edge latch prevents accidental misfire while holding South/East across battle entry/exit.
-            // F1 > Controls > "Confirm button": South (the default) makes the pad's bottom button confirm (Xbox A,
-            // PlayStation Cross) and the east one cancel; East gives the Switch layout, where the right button
-            // confirms. The choice applies to every pad style.
-            const bool legacy_label_fallback = pcfg.prompt_confirm == 0;
+            // Face buttons (xc3_face_map.h, issue #40): a Nintendo pad always goes by position; [pad] label_abxy = 1 goes by
+            // the printed label; otherwise West/North go by position and South/East swap to A/B for [prompts] confirm = south
+            // unless the style is Switch. The game's battle state is not read, so that swap also holds in battle and QTEs.
             auto map_face = [&](bool south, bool east, bool west, bool north) {
-                if (south) phys_face |= 0x1u;
-                if (east)  phys_face |= 0x2u;
-                if (west)  phys_face |= 0x4u;
-                if (north) phys_face |= 0x8u;
-                if (south) any_south = true;
-                if (east)  any_east = true;
-                if (west)  pb |= btn(legacy_label_fallback ? kBtnX : kBtnY);
-                if (north) pb |= btn(legacy_label_fallback ? kBtnY : kBtnX);
+                const bool down[4] = {south, east, west, north};
+                for (int pos = 0; pos < 4; ++pos) {
+                    if (!down[pos]) continue;
+                    phys_face |= static_cast<uint8_t>(1u << pos);
+                    if (!any_face[pos]) {   // the first pad that holds this position picks its button
+                        any_face[pos] = true;
+                        want_face[pos] = btn(static_cast<NpadButtonBit>(
+                            kBtnA + xc3::face_map::resolve(pos, face_in, cur_kind, raw.face_label)));
+                    }
+                }
             };
             if (raw_mode) {
                 map_face(hasr(0), hasr(1), hasr(2), hasr(3));
@@ -893,17 +894,13 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             if (raw.axes[2] * raw.axes[2] > prx * prx) prx = raw.axes[2];
             { const int v = -raw.axes[3]; if (v * v > pry * pry) pry = v; }
         }
-        const bool want_swap_ab = pcfg.prompt_confirm == 0;
-        if (any_south) {
-            if (!prev_south) south_swap_latch = want_swap_ab;
-            pb |= btn(south_swap_latch ? kBtnA : kBtnB);
+        for (int pos = 0; pos < 4; ++pos) {
+            if (any_face[pos]) {
+                if (!prev_face[pos]) face_latch[pos] = want_face[pos];
+                pb |= face_latch[pos];
+            }
+            prev_face[pos] = any_face[pos];
         }
-        if (any_east) {
-            if (!prev_east) east_swap_latch = want_swap_ab;
-            pb |= btn(east_swap_latch ? kBtnB : kBtnA);
-        }
-        prev_south = any_south;
-        prev_east = any_east;
         if (!last_present) last_active_kind = -1;
         xc3::prompts::note_pad_kind(last_active_kind >= 0 ? last_active_kind : fallback_kind);
         // What the pad reports, before anything is applied: the F1 calibration shows it and stores the rest position.
