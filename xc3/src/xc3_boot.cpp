@@ -2121,6 +2121,8 @@ static void arm_xc3_ns2_ultrawide(uint64_t main_base) {
         return;
     }
     if (!ns2_patch_resolution_table(main_base, w, h)) return;
+    nxrt::gfx::tuning().uw_base_w.store(static_cast<int>(w), std::memory_order_relaxed);
+    nxrt::gfx::tuning().uw_base_h.store(static_cast<int>(h), std::memory_order_relaxed);
     g_uw_w = w;
     g_uw_h = h;
     g_uw_k = k;
@@ -3910,7 +3912,7 @@ int main(int argc, char **argv) {
         nxrt::FrameLimiter *frame_limiter = nxrt::play::limiter();
         g_frame_limiter = frame_limiter;
         const Xc3RenderIntent ri = resolve_xc3_render_intent();
-        if (ri.mode > 0 && !nxrt::config_has("gfx", "render_scale") && !nxrt::config_has("gfx", "output_scale")) {
+        if (ri.mode > 0 && xc3_main_sites_enabled() && !nxrt::config_has("gfx", "render_scale") && !nxrt::config_has("gfx", "output_scale")) {
             nxrt::gfx::tuning().game_handles_render_quality.store(true, std::memory_order_relaxed);
         }
         nxrt::nvn::BackendDesc bd;
