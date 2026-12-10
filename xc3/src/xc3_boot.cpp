@@ -803,6 +803,11 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
     uint8_t phys_face = 0;   // physical face positions: bit0=south(Xbox A/Sw B), bit1=east(Xbox B/Sw A), bit2=west(Xbox X/Sw Y), bit3=north(Xbox Y/Sw X)
     uint32_t raw_buttons = 0;   // the SDL button mask as the pads report it (XC3_PAD_DEBUG)
     uint32_t raw_unmapped = 0;  // the device's own mask, before SDL's gamepad mapping
+    struct PadState {
+        uint32_t id;
+        xc3::face_map::HeldButtons buttons;
+    };
+    static PadState previous[8]{};
     if (nxrt::input::gamepad_count()) {
         // SDL hands a pad that went away and came back a NEW instance id (a power-save drop, a Bluetooth hiccup, the
         // window losing the foreground and getting it again: the log shows "gamepad 3 added ... removed ... gamepad 4
@@ -815,13 +820,7 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
         // every poll with zeros - taking list[0] then reads as "the controller is dead" while it is perfectly fine
         // (HANDOVER 40.43). Merging also survives SDL handing a re-attached pad a new instance id.
         static int last_active_kind = -1;
-        // Per-position rising-edge latch (south, east, west, north): the Switch button a face button presses is chosen
-        // when it goes down and kept until it is released, so changing [prompts] style/confirm or [pad] label_abxy in F1
-        // while a button is held never releases one Switch button and presses another mid-hold.
-        static bool prev_face[4] = {};
-        static uint64_t face_latch[4] = {};
-        bool any_face[4] = {};
-        uint64_t want_face[4] = {};
+        PadState current[8]{};
         const xc3::face_map::Inputs face_in{pcfg.prompt_style, pcfg.prompt_confirm, pcfg.label_abxy};
         int fallback_kind = -1;
         bool last_present = false;
@@ -849,20 +848,19 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             // Face buttons (xc3_face_map.h, issue #40): a Nintendo pad always goes by position; [pad] label_abxy = 1 goes by
             // the printed label; otherwise West/North go by position and South/East swap to A/B for [prompts] confirm = south
             // unless the style is Switch. The game's battle state is not read, so that swap also holds in battle and QTEs.
-            auto map_face = [&](bool south, bool east, bool west, bool north) {
-                const bool down[4] = {south, east, west, north};
-                for (int pos = 0; pos < 4; ++pos) {
-                    if (!down[pos]) continue;
-                    phys_face |= static_cast<uint8_t>(1u << pos);
-                    if (!any_face[pos]) {   // the first pad that holds this position picks its button
-                        any_face[pos] = true;
-                        want_face[pos] = btn(static_cast<NpadButtonBit>(
-                            kBtnA + xc3::face_map::resolve(pos, face_in, cur_kind, raw.face_label)));
-                    }
+            // Match by SDL instance ID so reconnects and enumeration order cannot transfer held buttons.
+            auto& pad = current[i];
+            pad.id = list[i].id;
+            for (const auto& old : previous) {
+                if (old.id == pad.id) {
+                    pad.buttons = old.buttons;
+                    break;
                 }
-            };
+            }
+            const uint8_t down = (raw_mode ? raw.raw_buttons : m) & 0x0f;
+            phys_face |= down;
+            pb |= uint64_t(pad.buttons.poll(down, face_in, cur_kind, raw.face_label)) << kBtnA;
             if (raw_mode) {
-                map_face(hasr(0), hasr(1), hasr(2), hasr(3));
                 if (hasr(4)) pb |= btn(kBtnL);
                 if (hasr(5)) pb |= btn(kBtnR);
                 if (hasr(6)) pb |= btn(kBtnMinus);
@@ -874,7 +872,6 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
                 if (hasr(13)) pb |= btn(kBtnLeft);
                 if (hasr(14)) pb |= btn(kBtnRight);
             } else {
-                map_face(has(0), has(1), has(2), has(3));
                 if (has(9)) pb |= btn(kBtnL);
                 if (has(10)) pb |= btn(kBtnR);
                 if (has(6)) pb |= btn(kBtnPlus);
@@ -894,13 +891,7 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             if (raw.axes[2] * raw.axes[2] > prx * prx) prx = raw.axes[2];
             { const int v = -raw.axes[3]; if (v * v > pry * pry) pry = v; }
         }
-        for (int pos = 0; pos < 4; ++pos) {
-            if (any_face[pos]) {
-                if (!prev_face[pos]) face_latch[pos] = want_face[pos];
-                pb |= face_latch[pos];
-            }
-            prev_face[pos] = any_face[pos];
-        }
+        std::copy(std::begin(current), std::end(current), previous);
         if (!last_present) last_active_kind = -1;
         xc3::prompts::note_pad_kind(last_active_kind >= 0 ? last_active_kind : fallback_kind);
         // What the pad reports, before anything is applied: the F1 calibration shows it and stores the rest position.
@@ -929,6 +920,8 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             pry = std::clamp(static_cast<int>(std::lround(static_cast<float>(pry) * pcfg.look_sens)), -32767, 32767);
             if (pcfg.invert_y) pry = -pry;
         }
+    } else {
+        std::fill(std::begin(previous), std::end(previous), PadState{});
     }
     // XC3_PAD_DEBUG: what the pads report BEFORE the mapping, logged when the raw button mask changes (and every 3 s while a
     // pad is deflected). A pad whose sticks move but whose mask stays 0 is an SDL-level problem (mapping/instance), not ours;

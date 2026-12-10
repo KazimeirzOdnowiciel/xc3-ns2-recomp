@@ -72,6 +72,17 @@ int main() {
     if (swaps_confirm(Inputs{kStyleSwitch, kConfirmSouth, false}, false)) { std::printf("FAIL swaps_confirm style switch\n"); ++g_fail; }
     if (swaps_confirm(Inputs{kStyleAuto, kConfirmEast, false}, false)) { std::printf("FAIL swaps_confirm confirm east\n"); ++g_fail; }
 
+    HeldButtons xbox{}, nintendo{};
+    const Inputs south{kStyleXbox, kConfirmSouth, false}, east{kStyleXbox, kConfirmEast, false};
+    const auto xbox_a = xbox.poll(1, south, kXbox, kXboxLabels);
+    const auto switch_b = nintendo.poll(1, south, kSwitch, kNintendoLabels);
+    if ((xbox_a | switch_b) != ((1u << kA) | (1u << kB)) ||
+        xbox.poll(1, east, kXbox, kXboxLabels) != (1u << kA) ||
+        xbox.poll(0, east, kXbox, kXboxLabels) != 0 ||
+        xbox.poll(1, east, kXbox, kXboxLabels) != (1u << kB)) {
+        std::puts("FAIL simultaneous pads or mapping change while held");
+        ++g_fail;
+    }
     if (g_fail) {
         std::printf("%d failure(s)\n", g_fail);
         return 1;
