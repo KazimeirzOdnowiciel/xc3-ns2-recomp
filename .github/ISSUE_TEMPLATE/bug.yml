@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks for reporting. If it worked in an earlier version, use **Regression** instead.
-        Never attach game files, saves, keys or dumps.
+        Never attach game files, keys or dumps. Saves are fine if they help reproduce the problem.
   - type: input
     id: version
     attributes:
@@ -45,11 +45,10 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: Log
+      label: Logs
       description: |
-        The relevant part of `work/logs/play-*.log` and its `.err.txt` (or `setup/setup.log` for a setup failure).
-        **Replace your Windows user name in every path with `<user>` before pasting.**
-      render: text
+        Drag and drop `work/logs/play-*.log` and its `.err.txt` (or `setup/setup.log` for a setup failure) here, or paste the relevant part.
+        Zip large logs. **Attached files are public: open them first and replace your Windows user name in every path with `<user>`.**
     validations:
       required: false
   - type: checkboxes
@@ -61,5 +60,5 @@ body:
           required: true
         - label: I replaced my Windows user name in the log and screenshots with `<user>`.
           required: true
-        - label: I am not attaching game files, saves or keys.
+        - label: I am not attaching game files, keys or dumps.
           required: true

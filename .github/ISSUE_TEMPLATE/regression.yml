@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks. Knowing the last version that worked is the most useful thing you can give us.
-        Never attach game files, saves, keys or dumps.
+        Never attach game files, keys or dumps. Saves are fine if they help reproduce the problem.
   - type: input
     id: good
     attributes:
@@ -54,9 +54,8 @@ body:
     attributes:
       label: Logs
       description: |
-        The relevant part of the log of the broken version, and of the working one if you still have it
-        (`work/logs/play-*.log`, `.err.txt`). **Replace your Windows user name in every path with `<user>`.**
-      render: text
+        Drag and drop the logs of the broken version (`work/logs/play-*.log`, `.err.txt`), and of the working one if you still have it, or paste the relevant part.
+        Zip large logs. **Attached files are public: open them first and replace your Windows user name in every path with `<user>`.**
     validations:
       required: false
   - type: checkboxes
@@ -68,5 +67,5 @@ body:
           required: true
         - label: I replaced my Windows user name in the logs and screenshots with `<user>`.
           required: true
-        - label: I am not attaching game files, saves or keys.
+        - label: I am not attaching game files, keys or dumps.
           required: true
