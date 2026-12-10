@@ -15,18 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  game-data:
-    name: No game data in the tree
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: python3 tools/ci/check_no_game_data.py
-
   python-tests:
-    name: Python tests
+    name: Python tests and game-data guard
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -36,15 +26,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m unittest discover -s tools/tests -p "test_*.py" -v
+      - name: No game data in the tree
+        run: python tools/ci/check_no_game_data.py
+      - name: Python tests
+        run: python -m unittest discover -s tools/tests -p "test_*.py" -v
 
   runtime-tests:
     name: Runtime build and tests
     runs-on: windows-latest
     timeout-minutes: 60
-    # Report-only until the first runs show which groups pass on a runner without a GPU; then remove this line and
-    # make the job a required check.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,9 +48,15 @@ jobs:
           ninja --version
       - name: Build
         shell: pwsh
-        run: pwsh third_party/fefw-recomp/runtime/scripts/build.ps1 -Jobs 4
+        # The ASTC to BC7 transcoder needs third-party sources that are not in the repository; the tests do not need it.
+        run: |
+          & third_party/fefw-recomp/runtime/scripts/build.ps1 -Jobs 4 -CMakeArgs ' -DNXRT_ASTC2BC7=OFF'
+          exit $LASTEXITCODE
       - name: Test (everything except the known failures)
         shell: pwsh
+        # Report-only until the first runs show which groups pass on a runner without a GPU; then remove this line.
+        # A failed build above still fails the job.
+        continue-on-error: true
         run: |
           $known = Get-Content tools/ci/ctest_known_failures.txt | Where-Object { $_ -and -not $_.StartsWith('#') }
           $re = '^(' + ($known -join '|') + ')$'
