@@ -63,4 +63,21 @@ constexpr Btn resolve(int pos, const Inputs& in, int pad_kind, const uint8_t fac
     return by_position(pos);
 }
 
+struct HeldButtons {
+    uint8_t previous = 0;
+    Btn mapped[4]{};
+
+    uint8_t poll(uint8_t down, const Inputs& in, int kind, const uint8_t labels[4]) {
+        uint8_t result = 0;
+        for (int pos = 0; pos < 4; ++pos) {
+            const unsigned bit = 1u << pos;
+            if (!(down & bit)) continue;
+            if (!(previous & bit)) mapped[pos] = resolve(pos, in, kind, labels);
+            result |= 1u << mapped[pos];
+        }
+        previous = down;
+        return result;
+    }
+};
+
 }  // namespace xc3::face_map
