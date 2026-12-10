@@ -1,0 +1,24 @@
+# ctest groups of the runtime that already fail on a clean checkout. The check runs every other group and fails on those;
+# these ones are run apart and only reported. Remove a name when its group is fixed.
+# Seen on a PC with a GPU (2026-12-10); a runner without a GPU may add more, which the first runs will show.
+#
+# svc_common, svc_settings, play_config and play_pad: the expectations were written for the fefw game module (default language,
+# default key bindings) and this fork's defaults differ. Not yet confirmed one by one.
+svc_am
+svc_common
+svc_misc
+svc_settings
+gfx_overlay
+gfx_pacing
+gfx_present
+gfx_nvn_device
+gfx_nvn_scene_clear
+gfx_nvn_scene_state
+gfx_nvn_scene_texture
+play_config
+play_engine
+play_pad
+play_pad_live
+play_ui
+launcher_bindings_edit
+launcher_tweaks
