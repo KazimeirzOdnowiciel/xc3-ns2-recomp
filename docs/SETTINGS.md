@@ -57,6 +57,7 @@ Switch button until it is released.
 | `[gfx] present_mode` | `nxrt.ini` | `fifo` (default), `fifo_relaxed` for VRR |
 | `[dlss] upscaler` | `nxrt.ini` | `taau` (default), `fsr3` or `dlss` |
 | `[upscale] render_quality` | `nxrt.ini` | internal resolution: `native`, `quality`, ... (the F1 page writes it) |
+| `[upscale] lock_render_size` | `nxrt.ini` | XC3 3.0.0 cannot lock the guest size safely; its full dynamic-resolution range is preserved because clamping it can freeze the 3D scene. |
 | `[upscale] fsr_dll`, `dlss_dll` | `nxrt.ini` | where the FSR 3 / Streamline DLLs are, if not in `upscalers\` |
 | `[hdr] mode` | `controls.ini` | HDR output; set from F1 |
 | `[display] window_mode`, `width`, `height` | `controls.ini` | window |

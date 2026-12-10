@@ -356,7 +356,7 @@ NXTEST(optimal_settings_are_the_consoles) {
     }
 }
 
-NXTEST(optimal_settings_lock_render_size) {
+NXTEST(optimal_settings_keep_dynamic_range) {
     setup_procs();
     Dlss d;
     alignas(16) uint8_t b[0xC0];
@@ -368,25 +368,24 @@ NXTEST(optimal_settings_lock_render_size) {
         d.b_optimal(b, &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], nullptr);
         for (int i = 0; i < 6; ++i) CHECK_EQ(o[i], want[i]);
     };
-    const int locked_1080[6] = {1277, 718, 1277, 718, 1920, 1080};
-    const int locked_uw[6] = {1144, 479, 1144, 479, 1720, 720};
-    const int console_1080[6] = {1114, 626, 960, 540, 1920, 1080};
+    const int range_1080[6] = {1114, 626, 960, 540, 1920, 1080};
+    const int range_uw[6] = {998, 418, 860, 360, 1720, 720};
     const int dlaa_4k[6] = {3840, 2160, 3802, 2138, 3840, 2160};
 
     nxrt::config_clear();
     nxrt::config_set("upscale", "lock_render_size", "1");
-    check_case(1920, 1080, 0, locked_1080);
-    check_case(1720, 720, 0, locked_uw);
+    check_case(1920, 1080, 0, range_1080);
+    check_case(1720, 720, 0, range_uw);
     check_case(3840, 2160, 2, dlaa_4k);
 
     nxrt::config_clear();
     nxrt::config_set("upscale", "render_quality", "native");
-    check_case(1920, 1080, 0, locked_1080);
-    check_case(1720, 720, 0, locked_uw);
+    check_case(1920, 1080, 0, range_1080);
+    check_case(1720, 720, 0, range_uw);
 
     nxrt::config_clear();
     nxrt::config_set("upscale", "render_quality", "console");
-    check_case(1920, 1080, 0, console_1080);
+    check_case(1920, 1080, 0, range_1080);
 
     nxrt::config_clear();
 }
