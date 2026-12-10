@@ -15,6 +15,7 @@
 
 #include "nvn_cmd.h"
 #include "nvn_impl.h"
+#include "nxrt/config.h"
 #include "nxrt/log.h"
 
 struct NVNdlssNetworkBuilder;
@@ -333,6 +334,15 @@ DlssOptimal dlss_optimal(int out_w, int out_h, int method) {
         // through its own dynamic resolution instead of us faking the record (HANDOVER 217).
         const float v = static_cast<float>(std::atof(mn));
         if (v > 0.0f && v <= hi) lo = v;
+    } else if (method == 0 && config_get_bool("upscale", "lock_render_size", false)) {
+        // [upscale] lock_render_size = 1: raise the dynamic-resolution floor to XC3's top 3D rung (2/3 of DLSS output:
+        // 1280x720 for 1920x1080, 1148x480 for 1720x720) so dynamic resolution stays locked at the top tier instead of
+        // stepping down to 7/8 or 0.5x on frame-time spikes.
+        constexpr float kTopRung = 0.665f;
+        if (kTopRung <= hi) {
+            lo = kTopRung;
+            if (scale < lo) scale = lo;
+        }
     }
     if (const char* sc = std::getenv("XC3_DLSS_SCALE")) {
         // Experiment (HANDOVER 219): the game chooses which network to build by matching its scene size to the

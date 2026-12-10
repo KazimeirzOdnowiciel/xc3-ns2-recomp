@@ -4138,8 +4138,17 @@ int main(int argc, char **argv) {
         nxrt::FrameLimiter *frame_limiter = nxrt::play::limiter();
         g_frame_limiter = frame_limiter;
         const Xc3RenderIntent ri = resolve_xc3_render_intent();
-        if (ri.mode > 0 && !nxrt::config_has("gfx", "render_scale") && !nxrt::config_has("gfx", "output_scale")) {
+        if (ri.mode > 0 && xc3_main_sites_enabled() && !nxrt::config_has("gfx", "render_scale") && !nxrt::config_has("gfx", "output_scale")) {
             nxrt::gfx::tuning().game_handles_render_quality.store(true, std::memory_order_relaxed);
+        } else if (!xc3_main_sites_enabled()) {
+            const std::string uw_fr = nxrt::config_get_str("xc3", "uw_frame", "");
+            unsigned uw_w = 0, uw_h = 0;
+            if (std::sscanf(uw_fr.c_str(), "%ux%u", &uw_w, &uw_h) == 2 && uw_w >= 640 && uw_h >= 360) {
+                const int bw = static_cast<int>((uw_w + 2u) & ~3u);
+                const int bh = static_cast<int>((uw_h + 2u) & ~3u);
+                nxrt::gfx::tuning().uw_base_w.store(bw, std::memory_order_relaxed);
+                nxrt::gfx::tuning().uw_base_h.store(bh, std::memory_order_relaxed);
+            }
         }
         nxrt::nvn::BackendDesc bd;
         bd.device = gfx_device.get();
