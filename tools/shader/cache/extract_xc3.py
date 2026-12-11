@@ -4,11 +4,11 @@
     python tools/shader/cache/extract_xc3.py --romfs <romfs> [--romfs <dlc romfs> ...] --out <blocks dir>
 
 The game keeps its shaders in two places: the plain containers (monolib/shader/*.wishp and ndsr.pck) and groups
-embedded in ordinary resource files (.wismt, .wilay, .wimdo, .wiefb, .wismda ...), often inside zlib streams
+embedded in ordinary resource files (.wismt, .wilay, .wimdo, .wiefb, .wismda ...), often inside zlib or zstd streams
 ("xbc1" records). This walks the files of one or more romfs trees, inflates every xbc1 stream, and hands each
-blob to extract_embedded.parse_record, which knows the group layout (control sections, code areas) and the NDSR
-container. The result is a folder of code_<id>.bin / ctrl_<id>.bin pairs plus manifest.tsv, the layout
-build_cache.py takes with --blocks.
+blob to extract_embedded.parse_record, which knows the group layouts (HCPS containers read through their SLCT
+tables, Firehawk ARC archives, control sections with code areas) and the NDSR container. The result is a folder
+of code_<id>.bin / ctrl_<id>.bin pairs plus manifest.tsv, the layout build_cache.py takes with --blocks.
 
 A block's id is the first 16 hex digits of the SHA-1 of its code: the id the runtime asks the cache for. Pass
 --known with a shader_cache\\spirv\\results.tsv (or a folder of code_*.bin from a run) to see how many of the
@@ -27,8 +27,20 @@ import threading
 import time
 import zlib
 
+import zstandard
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract_embedded as ee  # noqa: E402
+
+# One decompressor per scanning thread: a ZstdDecompressor shared between threads crashes the process.
+_tls = threading.local()
+
+
+def _zstd():
+    d = getattr(_tls, "z", None)
+    if d is None:
+        d = _tls.z = zstandard.ZstdDecompressor()
+    return d
 
 XBC1 = b"xbc1"
 # Files that cannot hold shader code (audio, video, textures, data tables). Everything else is scanned: a wrong
@@ -67,14 +79,14 @@ def blobs(path):
             while pos >= 0:
                 if pos + 0x30 <= size:
                     kind, unc, comp = struct.unpack_from("<III", mm, pos + 4)
-                    # Only zlib records (kind 1). The zstd ones (kind 3) were tried: their blocks come out with the wrong stage
-                    # (fragment code labelled vertex, geometry code labelled vertex/fragment), which spirv-val rejects for some and
-                    # which crashed amdvlk64 in --prepare-shaders on a clean setup. A shader that only lives there is dumped by the
-                    # game when a scene needs it (work/missing) and translated with its real stage on the next Set up.
-                    if kind == 1 and 0 < comp <= size - pos - 0x30 and 0 < unc <= (1 << 30):
+                    # zlib (kind 1) and zstd (kind 3) records. The zstd ones once came out with the wrong stage (fragment code labelled
+                    # vertex), because a scan that walks the code area contiguously drifts across the padding between the SLCT
+                    # tables of an HCPS container; extract_embedded.parse_record now reads those tables exactly.
+                    if kind in (1, 3) and 0 < comp <= size - pos - 0x30 and 0 < unc <= (1 << 30):
                         try:
-                            data = zlib.decompress(mm[pos + 0x30:pos + 0x30 + comp])
-                        except zlib.error:
+                            raw = mm[pos + 0x30:pos + 0x30 + comp]
+                            data = _zstd().decompress(raw, max_output_size=unc) if kind == 3 else zlib.decompress(raw)
+                        except (zlib.error, zstandard.ZstdError):
                             data = None
                         if data is not None and len(data) == unc:
                             yield data
@@ -147,7 +159,7 @@ def main(argv):
         groups = 0
         ndsr = 0
         for data in blobs(path):
-            g, nr, _nb, entries, progs = ee.parse_record(data)
+            g, nr, _nb, entries, progs = ee.parse_record(data, _zstd())
             groups += g
             ndsr += nr
             local.extend(entries)
