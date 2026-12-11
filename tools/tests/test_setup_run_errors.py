@@ -40,6 +40,7 @@ class RunnerErrorOutputTest(unittest.TestCase):
             "import sys\n"
             "for i in range(30):\n"
             "    print(f'line {i}: %s/secret.o' % sys.argv[1])\n"
+            "sys.stdout.flush()\n"
             "print('lld-link: error: out of memory', file=sys.stderr)\n"
             "sys.exit(1)\n",
             encoding="utf-8",
