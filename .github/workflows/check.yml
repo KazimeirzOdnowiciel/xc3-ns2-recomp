@@ -67,6 +67,26 @@ jobs:
           clang-cl --version
           cmake --version
           ninja --version
+      - name: sccache
+        if: steps.scope.outputs.run == 'true'
+        shell: pwsh
+        # Pinned release, checked against its published SHA-256. build.ps1 uses sccache on its own when it is on PATH.
+        run: |
+          $v = 'v0.21.0'
+          $zip = Join-Path $env:RUNNER_TEMP 'sccache.zip'
+          Invoke-WebRequest "https://github.com/mozilla/sccache/releases/download/$v/sccache-$v-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '1A2B19E68170CE500784A9D252C2A63EECA37FE5649BCCB6A6BC681072241A34') { throw 'sccache download does not match the pinned hash' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'sccache-bin')
+          Join-Path $env:RUNNER_TEMP "sccache-bin\sccache-$v-x86_64-pc-windows-msvc" >> $env:GITHUB_PATH
+          "SCCACHE_DIR=$env:RUNNER_TEMP\sccache-cache" >> $env:GITHUB_ENV
+          "SCCACHE_CACHE_SIZE=3G" >> $env:GITHUB_ENV
+      - name: Compiler cache
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache-cache
+          key: sccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: sccache-${{ runner.os }}-
       - name: Build
         if: steps.scope.outputs.run == 'true'
         shell: pwsh
@@ -96,6 +116,11 @@ jobs:
           $rt = Join-Path $PWD 'third_party/fefw-recomp/runtime'
           cmd /c "call ""$rt\scripts\env.cmd"" && ctest --test-dir ""$rt\build\release"" -R ""$re"" --timeout 120"
           exit 0
+      - name: Compiler cache statistics
+        if: always() && steps.scope.outputs.run == 'true'
+        shell: pwsh
+        continue-on-error: true
+        run: sccache --show-stats
 
   launcher:
     name: Launcher (frontend build and Rust tests)
