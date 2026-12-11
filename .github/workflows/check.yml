@@ -41,7 +41,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Does this change touch the runtime?
+        id: scope
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Anything not listed here (including a failed diff) runs the build.
+          $run = 'true'
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and $env:BASE_SHA -notmatch '^0+$') {
+            $files = git diff --name-only $env:BASE_SHA HEAD
+            if ($LASTEXITCODE -eq 0 -and $files) {
+              $other = $files | Where-Object { $_ -notmatch '^(docs/|launcher/|licenses/|\.github/ISSUE_TEMPLATE/)' -and $_ -notmatch '\.md$' }
+              if (-not $other) { $run = 'false' }
+            }
+          }
+          "run=$run" >> $env:GITHUB_OUTPUT
+          if ($run -eq 'false') { 'Docs, launcher or templates only: the runtime build and tests are skipped.' }
       - name: Toolchain
+        if: steps.scope.outputs.run == 'true'
         shell: pwsh
         run: |
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
@@ -49,12 +68,14 @@ jobs:
           cmake --version
           ninja --version
       - name: Build
+        if: steps.scope.outputs.run == 'true'
         shell: pwsh
         # The ASTC to BC7 transcoder needs third-party sources that are not in the repository; the tests do not need it.
         run: |
           & third_party/fefw-recomp/runtime/scripts/build.ps1 -Jobs 4 -CMakeArgs ' -DNXRT_ASTC2BC7=OFF'
           exit $LASTEXITCODE
       - name: Test (everything except the known failures)
+        if: steps.scope.outputs.run == 'true'
         shell: pwsh
         # Report-only until the first runs show which groups pass on a runner without a GPU; then remove this line.
         # A failed build above still fails the job.
@@ -66,6 +87,7 @@ jobs:
           cmd /c "call ""$rt\scripts\env.cmd"" && ctest --test-dir ""$rt\build\release"" -E ""$re"" --output-on-failure --timeout 120"
           exit $LASTEXITCODE
       - name: Known failures (reported only)
+        if: steps.scope.outputs.run == 'true'
         shell: pwsh
         continue-on-error: true
         run: |
