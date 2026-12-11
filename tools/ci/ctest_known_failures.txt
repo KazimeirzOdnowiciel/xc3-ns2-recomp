@@ -27,3 +27,14 @@ launcher_tweaks
 gfx_nvn_tex_edit
 gfx_nvn_texdata
 gfx_nvn_texgpu
+# These need a Vulkan device and a runner has no GPU (seen on the run of 2026-12-11). They pass on a PC with a GPU.
+gfx_device
+gfx_scene
+gfx_nvn_dlss
+gfx_nvn_mask_clear
+gfx_nvn_pool_import
+gfx_nvn_present_pass
+gfx_nvn_prewarm
+gfx_nvn_shaderint
+gfx_nvn_subgroup
+gfx_platform
