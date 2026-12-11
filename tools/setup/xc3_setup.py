@@ -2063,7 +2063,11 @@ def link_dlc(install, r, dump_hint=None):
             continue                          # extracted from the .nup, or linked on an earlier run
         source = find_dlc_romfs(dump_hint, index)
         if source is None:
-            r.log("  add-on %d: none found%s" % (index, " (the game's data: boot will stop at the aoc mount)" if index == XC3_DATA_INDEX else ""))
+            where = "<dump>/dlc/%s/romfs" % addon_tid(index).lower()
+            if index == XC3_DATA_INDEX:
+                r.log("  add-on %d: none found, this is the game's data (boot will stop at the aoc mount); expected files in %s" % (index, where))
+            else:
+                r.log("  add-on %d: none found, optional DLC pack skipped (your dump has no files in %s; add them there and run setup again to use it)" % (index, where))
             continue
         if junction(target, source, r) != 0:
             r.log("  add-on %d: could not link %s" % (index, target))
