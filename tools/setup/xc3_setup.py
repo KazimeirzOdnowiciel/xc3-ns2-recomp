@@ -160,6 +160,8 @@ class Runner:
         full_env = os.environ.copy()
         if env:
             full_env.update(env)
+        tail = collections.deque(maxlen=25)
+        total_lines = 0
         with open(self.log_path, "a", encoding="utf-8") as logf:
             logf.write("  $ %s\n" % shown)
             logf.flush()
@@ -175,12 +177,32 @@ class Runner:
                 logf.write(msg + "\n")
                 logf.flush()
                 return 127
-            for line in p.stdout:
-                logf.write("    " + line)
-                logf.flush()
-                if on_line is not None:
-                    on_line(line.rstrip("\r\n"))
-            return p.wait()
+            with p:
+                for line in p.stdout:
+                    logf.write("    " + line)
+                    logf.flush()
+                    stripped = line.rstrip("\r\n")
+                    if stripped:
+                        total_lines += 1
+                        tail.append(stripped)
+                    if on_line is not None:
+                        on_line(stripped)
+                rc = p.wait()
+        if rc != 0:
+            # The launcher writes xc3_setup.py's stdout into <install>/setup.log and tells the user its last
+            # lines say why; child output only went to setup/setup.log, so failing commands (e.g. zig c++ link)
+            # left the launcher's log with no error message (issue #21).
+            omitted = total_lines - len(tail)
+            if omitted > 0:
+                print("    ... (%d earlier line(s) omitted; full output in %s)"
+                      % (omitted, _redact_home(str(self.log_path))), flush=True)
+            for line in tail:
+                print("    " + _redact_home(line), flush=True)
+            if tail:
+                self.log("  command exited %d (full output in %s)" % (rc, self.log_path))
+            else:
+                self.log("  command exited %d with no output (log: %s)" % (rc, self.log_path))
+        return rc
 
 
 def first_file(*candidates):
@@ -2041,7 +2063,11 @@ def link_dlc(install, r, dump_hint=None):
             continue                          # extracted from the .nup, or linked on an earlier run
         source = find_dlc_romfs(dump_hint, index)
         if source is None:
-            r.log("  add-on %d: none found%s" % (index, " (the game's data: boot will stop at the aoc mount)" if index == XC3_DATA_INDEX else ""))
+            where = "<dump>/dlc/%s/romfs" % addon_tid(index).lower()
+            if index == XC3_DATA_INDEX:
+                r.log("  add-on %d: none found, this is the game's data (boot will stop at the aoc mount); expected files in %s" % (index, where))
+            else:
+                r.log("  add-on %d: none found, optional DLC pack skipped (your dump has no files in %s; add them there and run setup again to use it)" % (index, where))
             continue
         if junction(target, source, r) != 0:
             r.log("  add-on %d: could not link %s" % (index, target))
@@ -2110,7 +2136,11 @@ GAME_ENV = {
     "XC3_301_AUDIO": "1",
     "NXRT_PROCESS_SYSTEM_RESOURCE_SIZE": "0x6000000",
     "NXRT_TITLE_DISPLAY_VERSION": "3.0.0",
-    "NXRT_SYSTEM_LANGUAGE": "en-US",
+    # NXRT_SYSTEM_LANGUAGE is deliberately not here: an env value wins over [system] language in nxrt.ini, the launcher's
+    # pick ([tweaks] language in controls.ini) and the Windows display language, so a pin rewritten on every setup put
+    # every player back on English and broke mods that need another language (Unburger reads bdat/ub in place of bdat/jp,
+    # issue #1). The launcher still hands nxrt.ini's [system] language over as the env value; the headless prefill pins
+    # its own (PREFILL_LANGUAGE) so the run stays the same on every machine.
     "NXRT_IPC_STUB_RESULT": "0",
     "NXRT_MEMORY_LIMIT_GB": "24",
     "NXRT_XC3_FPS": "60",
@@ -2135,6 +2165,11 @@ GAME_ENV = {
     # NXRT_UPSCALE_RENDER_QUALITY is deliberately not here: an env value wins over nxrt.ini, so a pin would make the render
     # quality of the F1 menu and of [upscale] render_quality do nothing. Small GPUs choose Quality in F1 (see README).
 }
+
+
+# The language of the headless prefill. launch.env no longer pins one (see GAME_ENV), and the prefill should not follow
+# whatever the machine running setup is set to; a caller's own NXRT_SYSTEM_LANGUAGE still wins.
+PREFILL_LANGUAGE = "en-US"
 
 
 def launch_env(install):
@@ -2444,7 +2479,15 @@ def translate_played_blocks(r, repo, install, py, harness, spirv, jobs=0):
     if not tool.is_file() or not harness.is_file() or not (folder / "manifest.tsv").is_file():
         r.log("  %d shader block(s) recorded while playing; the translator is not here, they stay for the next Set up" % len(blocks))
         return len(blocks)
-    r.log("  %d shader block(s) recorded while playing; translating them into the cache" % len(blocks))
+    # [nvn] live_translate already translates these during play; a block it installed has its .spv in the cache. Only the
+    # rest needs the translator (build_cache exits 5, "not one shader came out", when every block was already there).
+    done_live = sum(1 for b in blocks if (spirv / (b.name[len("code_"):-len(".bin")] + ".spv")).is_file())
+    if done_live == len(blocks):
+        r.log("  %d shader block(s) recorded while playing were already translated during play" % len(blocks))
+        shutil.rmtree(folder, ignore_errors=True)
+        return len(blocks)
+    r.log("  %d shader block(s) recorded while playing (%d already translated during play); translating them into the cache"
+          % (len(blocks), done_live))
     before = len(list(spirv.glob("*.spv")))
     n = jobs if jobs > 0 else max(2, (os.cpu_count() or 4) - 1)
     rc = r.run([str(py), str(tool), "--blocks", str(folder), "--cache", str(spirv), "--harness", str(harness), "--jobs", str(n)],
@@ -2518,6 +2561,7 @@ def prefill_package(r, repo, install, py, harness, spirv, seconds=120, jobs=0):
     r.log("  prefill: the game runs headless for up to %d s to name the blocks no file contains" % seconds)
     full = os.environ.copy()
     full.update(launch_env(install))
+    full.setdefault("NXRT_SYSTEM_LANGUAGE", PREFILL_LANGUAGE)
     full.update(env)
     # The runtime writes its own log file; stderr carries what cannot reach it, which is exactly the fatal line a
     # start-up failure prints (die(): "module file not found: <exefs>\\rtld"). It used to go to DEVNULL, so a crash

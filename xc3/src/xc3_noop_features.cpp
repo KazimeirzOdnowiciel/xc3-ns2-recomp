@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// No-op implementations of the Xenoblade Chronicles: Definitive Edition only features (nav overlay, party leader switching, button
-// prompts, voice subtitles). They keep the exact API of the original modules so xc3_boot.cpp still compiles
+// No-op implementations of the Xenoblade Chronicles: Definitive Edition only features (nav overlay, party leader switching,
+// voice subtitles). They keep the exact API of the original modules so xc3_boot.cpp still compiles
 // unchanged. Every function does nothing; the originals are archived in xc3/reference-xc3-only/ (not built).
 // Replace each stub with a real XC1 DE implementation only once the game boots.
 #include <cstdint>
@@ -8,7 +8,6 @@
 #include "xc3_nav_overlay.h"
 #include "xc3_party_overlay.h"
 #include "xc3_party_switch.h"
-#include "xc3_prompts.h"
 #include "voice/xc3_voice_overlay.h"
 
 namespace xc3::nav {
@@ -32,17 +31,6 @@ bool is_chord_ready() { return false; }
 void set_pad_modifiers(bool, bool) {}
 SwitchHudPreview switch_hud_preview() { return {}; }
 }  // namespace xc3::party
-
-namespace xc3::prompts {
-void set_main_base(uint64_t) {}
-void note_pad_kind(int) {}
-bool is_active() { return false; }
-bool swap_confirm_active() { return false; }
-bool keyboard_style_active() { return false; }
-void note_last_device(int) {}
-void tick() {}
-void shutdown() {}
-}  // namespace xc3::prompts
 
 namespace xc3::voice {
 void init(uint64_t) {}

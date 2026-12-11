@@ -136,6 +136,11 @@ The game's own data (ExeFS, add-on contents) always comes from your `.nup` throu
 * **`Goldoire/fefw-recomp`** *(upstream repository no longer available)*: base Switch runtime, NVN → Vulkan replay and shader pipeline; the vendored fork, with its patch log, is kept in [`third_party/fefw-recomp/`](third_party/fefw-recomp/MODIFICATIONS.md)
 * **[capibawa/nxnative](https://github.com/capibawa/nxnative/tree/xc2-ns2-profile)** (`xc2-ns2-profile` branch): launch switches, host media patterns and the Opus HLE ported into `xc3/src/opus301.cpp` (MIT, see [LICENSE.nxnative.MIT](LICENSE.nxnative.MIT))
 * **[AksharDP/xc2-recomp](https://github.com/AksharDP/xc2-recomp)** and **[zortos293/Lichii](https://github.com/zortos293/Lichii)**: address and reference findings credited by the XC2 project
+* **[KazimeirzOdnowiciel](https://github.com/KazimeirzOdnowiciel)**: contributor of the pull requests merged here (code-cave exefs patches, stream-out and particle fixes, paired `programs.bin`, native HDR, live shader translation, pipeline skipping, FSR/DLSS plumbing, the Frame Generation selector, setup and language fixes)
+* **[oakosb/xc3-ns2-recomp](https://github.com/oakosb/xc3-ns2-recomp)**: another XC3 recompilation on the same runtime family; its shader block extractor, the SM86 `SURED` translation, the live button-prompt patcher and the texture patch calls were taken with attribution in [`MODIFICATIONS.md`](third_party/fefw-recomp/MODIFICATIONS.md)
+* **[metrist38/fefw-recomp](https://github.com/metrist38/fefw-recomp)**: the *Fire Emblem: Fortune's Weave* recompilation built on the same runtime base; its fixes are followed and compared
+* **[Cybermoon14/xc3-ns2-recomp](https://github.com/Cybermoon14/xc3-ns2-recomp)** and **[Duck912/xcde-ns2-recomp](https://github.com/Duck912/xcde-ns2-recomp)**: independent Xenoblade recompilations, read for ideas and cross-checks
+* **[Ivanprestef2/Monado-Reborn9](https://github.com/Ivanprestef2/Monado-Reborn9)**: related project
 * **Ryujinx** (MIT): Maxwell shader translator behind the shader tooling
 * **Vendored libraries**: SDL3, Vulkan-Headers, VMA, dav1d, FFmpeg, Dear ImGui and others, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
