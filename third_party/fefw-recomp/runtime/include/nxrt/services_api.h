@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace nxrt::services {
 
@@ -20,6 +21,8 @@ uint32_t account_save_size(uint64_t uid_hi, uint64_t uid_lo, int64_t* size, int6
 // `path` is the path inside the save ("/bf2savefile.sav"). One hook at a time; nullptr removes it.
 using SaveIoHook = void (*)(const char* path, int64_t offset, uint8_t* data, uint64_t size, bool write);
 void set_save_io_hook(SaveIoHook hook);
+// True for a loose file supplied by an enabled mod in the base game's RomFS.
+bool romfs_mod_has(std::string_view path);
 }  // namespace fsapi
 
 // ---- fs (fs.cpp): the last file the calling thread read, so a texture can be named after its resource (debug, HANDOVER 87) -------

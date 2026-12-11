@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
 #include "nxrt/nup.h"
+#include "nxrt/services_api.h"
 #include "nxrt/write_watch.h"
 
 namespace nxrt::services::fs {
@@ -354,7 +356,7 @@ void overlay_dir(Node& dir, const std::filesystem::path& host, ModStats& st,
         if (loose_out) {
             std::string key = lower_ascii(full_rel);
             while (!key.empty() && key[0] == '/') key.erase(key.begin());
-            if (key != "bf2.arh" && key != "bf2.ard") {
+            if (key != "bf2.arh" && key != "bf2.ard" && key != "bf3.arh" && key != "bf3.ard") {
                 (*loose_out)[key] = LooseModFile{wfile, size, st.name};
             }
         }
@@ -583,6 +585,17 @@ bool compose_arh_layers(const std::wstring& vanilla_arh, uint64_t ard_real_size,
     return true;
 }
 
+std::shared_mutex mod_paths_mutex;
+std::vector<std::string> mod_paths;
+
+void publish_mod_paths(const std::map<std::string, LooseModFile>& loose) {
+    std::vector<std::string> paths;
+    paths.reserve(loose.size());
+    for (const auto& entry : loose) paths.push_back(entry.first);
+    std::unique_lock lock(mod_paths_mutex);
+    mod_paths.swap(paths);
+}
+
 ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
     ModsResult out;
     // Every RomFS image is built here, the add-on packs included. A mod lays files over the *game's* romfs; overlaying
@@ -595,10 +608,14 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
         if (!std::filesystem::equivalent(want, host_abs, e) || e) return {};
     }
     const std::string dir_s = config_get_str("fs", "mods", "mods");
-    if (dir_s.empty()) return {};
+    if (dir_s.empty()) {
+        publish_mod_paths(out.loose);
+        return out;
+    }
     const std::filesystem::path dir(dir_s);
     std::error_code ec;
     if (!std::filesystem::is_directory(dir, ec)) {
+        publish_mod_paths(out.loose);
         NXLOG_I("mods", "mods: no folder at %s", dir_s.c_str());
         return {};
     }
@@ -610,6 +627,7 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
         if (std::filesystem::is_directory(it->symlink_status(ec))) present.push_back(name);
     }
     if (present.empty()) {
+        publish_mod_paths(out.loose);
         NXLOG_I("mods", "mods: %s is empty", dir_s.c_str());
         return {};
     }
@@ -723,6 +741,7 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
     }
     NXLOG_I("mods", "mods: %u enabled, %u disabled, %u named in [mods] order", applied, off, static_cast<uint32_t>(order.size()));
     if (!out.recs.empty()) NXLOG_I("mods", "mods: %zu archive record(s) from .ard folders", out.recs.size());
+    publish_mod_paths(out.loose);
     return out;
 }
 
@@ -1557,3 +1576,22 @@ bool RomfsImage::file_extent(const std::string& path, uint64_t* offset, uint64_t
 }
 
 }  // namespace nxrt::services::fs
+
+namespace nxrt::services::fsapi {
+
+bool romfs_mod_has(std::string_view path) {
+    const size_t start = path.find_first_not_of("/\\");
+    if (start == std::string_view::npos) return false;
+    char normalized[768];
+    path.remove_prefix(start);
+    if (path.size() > sizeof(normalized)) return false;
+    for (size_t i = 0; i < path.size(); ++i) {
+        const char ch = path[i];
+        normalized[i] = ch == '\\' ? '/' : (ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch);
+    }
+    const std::string_view key(normalized, path.size());
+    std::shared_lock lock(fs::mod_paths_mutex);
+    return std::binary_search(fs::mod_paths.begin(), fs::mod_paths.end(), key);
+}
+
+}  // namespace nxrt::services::fsapi

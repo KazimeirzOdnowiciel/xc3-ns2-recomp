@@ -526,6 +526,33 @@ def _mirror_vanilla(src: Path, dst: Path):
         shutil.copy2(src, dst)
 
 
+def xc3_300_gameplay_patch(build_id: str) -> dict | None:
+    # Retail Switch 2 Edition 3.0.0 main. The runtime registers these synthetic
+    # call targets relative to main in xc3_boot.cpp.
+    if build_id != "d93b70bcb9347c11c815f29b6f18bda0c4acbef1000000000000000000000000":
+        return None
+
+    def branch(pc: int, target: int, link: bool = True) -> int:
+        return (0x94000000 if link else 0x14000000) | (((target - pc) >> 2) & 0x03FFFFFF)
+
+    words = {
+        0x144CA7C: branch(0x144CA7C, 0x07F00F20),  # Loose RomFS archive lookup.
+        0x144CA84: branch(0x144CA84, 0x144CA9C, link=False),
+        0x521D90: branch(0x521D90, 0x07F00F10),    # Clamp the orb slot.
+        0x521DA8: branch(0x521DA8, 0x3920A0),     # Replace the slot using move assignment.
+        0x521DDC: branch(0x521DDC, 0x07F00F30),    # Saturate the orb count.
+    }
+    records = [(pc + NSO_HDR_SIZE, struct.pack("<I", word)) for pc, word in words.items()]
+    digest = hashlib.sha256(b"".join(struct.pack("<I", pc) + word for pc, word in records))
+    return {
+        "build_id": build_id,
+        "records": records,
+        "source": "XC3 3.0.0 gameplay fixes",
+        "sha256": digest.hexdigest(),
+        "builtin": True,
+    }
+
+
 def apply_exefs_patches(
     vanilla_exefs: Path,
     out_exefs: Path,
@@ -533,6 +560,7 @@ def apply_exefs_patches(
     ini_path: Path | None = None,
     app_id: str = APP_ID_DEFAULT,
     dry_run: bool = False,
+    include_gameplay_fixes: bool = False,
 ) -> dict:
     """Apply all active matching patches from `mods_dir` onto a copy at `out_exefs`.
 
@@ -556,6 +584,10 @@ def apply_exefs_patches(
         main_bid=mod_bids.get("main", ""),
         main_text_end=main_text_end,
     )
+    if include_gameplay_fixes:
+        gameplay_patch = xc3_300_gameplay_patch(mod_bids.get("main", ""))
+        if gameplay_patch:
+            patches.insert(0, gameplay_patch)
 
     by_mod: dict[str, list[dict]] = {m: [] for m in mod_bids}
     unmatched: list[dict] = []
@@ -578,7 +610,8 @@ def apply_exefs_patches(
             for m in mod_bids
         },
         "applied": [
-            {"module": m, "source": p["source"], "records": len(p["records"]), "build_id": mod_bids[m]}
+            {"module": m, "source": p["source"], "records": len(p["records"]), "build_id": mod_bids[m],
+             **({"builtin": True} if p.get("builtin") else {})}
             for m, pats in active_mods.items()
             for p in pats
         ],

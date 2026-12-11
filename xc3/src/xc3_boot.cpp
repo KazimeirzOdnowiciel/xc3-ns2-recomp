@@ -3092,6 +3092,49 @@ static uint64_t ns2_own_block(uint64_t size, const char* nm) {
     return addr;
 }
 
+static void arm_ns2_gameplay_fixes(uint64_t main_base) {
+    // Targets of the retail 3.0.0 ExeFS fixups in tools/mods/exefs_patch.py.
+    // A miss must reproduce the archive search's original end pointer.
+    nxrt::fn_register(main_base + 0x07f00f20, [](Ctx* c) {
+        const uint64_t count = c->x[8];
+        c->x[24] = c->x[23] + (count << 3);
+        if (!count || !c->x[2]) return;
+
+        uint64_t address = c->x[2];
+        size_t remaining = 768;
+        size_t length = 0;
+        while (remaining) {
+            const size_t bytes = std::min<size_t>(remaining, 0x1000 - (address & 0xfff));
+            if (!nxrt::mem::is_mapped(address, bytes)) return;
+            const auto* part = reinterpret_cast<const char*>(address);
+            if (const auto* end = static_cast<const char*>(std::memchr(part, 0, bytes))) {
+                const auto* path = reinterpret_cast<const char*>(c->x[2]);
+                if (nxrt::services::fsapi::romfs_mod_has({path, length + static_cast<size_t>(end - part)})) {
+                    c->x[24] = c->x[23];   // No archive entry. The game opens the loose file from rom:.
+                }
+                return;
+            }
+            address += bytes;
+            length += bytes;
+            remaining -= bytes;
+        }
+    });
+
+    // The ninth insertion reuses slot seven. The patched caller move-assigns
+    // the handle there, releasing its previous contents.
+    nxrt::fn_register(main_base + 0x07f00f10, [](Ctx* c) {
+        const uint64_t address = c->x[19] + 0x190;
+        uint64_t count = 0;
+        if (c->x[19] && nxrt::mem::is_mapped(address, sizeof(count))) {
+            std::memcpy(&count, reinterpret_cast<const void*>(address), sizeof(count));
+        }
+        c->x[8] = std::min<uint64_t>(count, 7);
+    });
+    nxrt::fn_register(main_base + 0x07f00f30, [](Ctx* c) {
+        c->x[8] = std::min<uint64_t>(c->x[8], 7) + 1;
+    });
+}
+
 static void arm_ns2_mem_probe(uint64_t main_base) {
     static const bool probe = std::getenv("XC3_NS2_PROBE") != nullptr;
     static const uint64_t scale = [] {
@@ -3667,7 +3710,17 @@ int main(int argc, char **argv) {
     // console paces such a title by its present interval; XC3 never asks for one, so [nvn] present_interval_hz supplies the rate and
     // the frame limiter (above) holds it. NXRT_NVN_PRESENT_INTERVAL_HZ=0 turns pacing off, =60 asks for 60.
     if (!nxrt::config_has("nvn", "present_interval_hz")) nxrt::config_set("nvn", "present_interval_hz", "30");
-    nxrt::config_set("system", "language", "AmericanEnglish");   // Monolith dev_setting refuses the zh-Hans the host reports
+    // [system] language. Monolith dev_setting refuses the zh-Hans the host reports, so a language left to the host (empty or
+    // "auto", which falls to controls.ini and then Windows) becomes American English. A language named in nxrt.ini or by
+    // NXRT_SYSTEM_LANGUAGE stays: the launcher hands nxrt.ini's over as the env value, and a game started without the launcher
+    // honours the ini too (Japanese for the Unburger mod, which reads bdat/ub in place of bdat/jp, issue #1).
+    {
+        std::string lang = nxrt::config_get_str("system", "language", "");
+        lang.erase(0, lang.find_first_not_of(" \t"));
+        lang.erase(lang.find_last_not_of(" \t") + 1);
+        for (char& ch : lang) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (lang.empty() || lang == "auto") nxrt::config_set("system", "language", "AmericanEnglish");
+    }
     // The game's own languages (an older launch.env listed American English, which crashes the Event Theater); env wins over config_set.
     _putenv_s("NXRT_TITLE_SUPPORTED_LANGUAGES", "Japanese,BritishEnglish,French,German,Italian,Spanish,Chinese,Taiwanese,Korean,SimplifiedChinese,TraditionalChinese");
     nxrt::config_set("system", "region", "USA");
@@ -3707,6 +3760,7 @@ int main(int argc, char **argv) {
     };
     const uint64_t main_base = module_base("main");
     g_main_base = main_base;
+    arm_ns2_gameplay_fixes(main_base);
     g_sdk_base = module_base("sdk");
     g_rtld_base = module_base("rtld");
 
