@@ -145,6 +145,7 @@ std::mutex g_wait_mu;
 std::unordered_map<Program*, std::vector<WaitingStage>> g_waiting;
 
 void unwait(Program* p) {
+    if (!live_translate::enabled()) return;   // nothing ever waits then: no lock on the hot path of every SetShaders / Initialize / Finalize
     std::lock_guard<std::mutex> lk(g_wait_mu);
     g_waiting.erase(p);
 }
